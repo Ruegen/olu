@@ -66,6 +66,14 @@ pub fn choose(name: &str) -> Result<()> {
 }
 
 pub fn preferred(sources: &[Source], previous: &[Source]) -> Option<String> {
+    let fresh: Vec<_> = sources
+        .iter()
+        .filter(|s| !previous.iter().any(|p| p.name == s.name))
+        .collect();
+    // A mic that was just plugged in becomes the input, even if another was chosen earlier.
+    if let Some(source) = fresh.iter().find(|s| is_external(&s.name)) {
+        return Some(source.name.clone());
+    }
     if let Some(chosen) = chosen_name() {
         if sources.iter().any(|source| source.name == chosen) {
             return Some(chosen);
@@ -75,13 +83,6 @@ pub fn preferred(sources: &[Source], previous: &[Source]) -> Option<String> {
         if sources.iter().any(|s| s.name == forced) {
             return Some(forced);
         }
-    }
-    let fresh: Vec<_> = sources
-        .iter()
-        .filter(|s| !previous.iter().any(|p| p.name == s.name))
-        .collect();
-    if let Some(source) = fresh.iter().find(|s| is_external(&s.name)) {
-        return Some(source.name.clone());
     }
     if let Some(source) = sources.iter().find(|s| is_external(&s.name)) {
         return Some(source.name.clone());

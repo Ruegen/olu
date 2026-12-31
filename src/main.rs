@@ -288,7 +288,7 @@ fn listen(session: Shared, hear_tx: mpsc::Sender<HearJob>) {
             continue;
         };
         let _ = std::fs::write(paths::runtime_dir().join("mic"), &device);
-        if let Err(_err) = listen_once(&session, &recognizer, &device, &speaking, &hear_tx) {
+        if let Err(_err) = listen_once(&session, &recognizer, &device, &speaking, &hear_tx, &known) {
             thread::sleep(Duration::from_millis(400));
         }
     }
@@ -300,6 +300,7 @@ fn listen_once(
     device: &str,
     speaking: &std::sync::Arc<std::sync::atomic::AtomicBool>,
     hear_tx: &mpsc::Sender<HearJob>,
+    known: &[mic::Source],
 ) -> anyhow::Result<()> {
     let mut child = mic::start(device)?;
     let mut asr = tinyasr::Session::new(&recognizer.models, &["en"], Default::default());
@@ -309,8 +310,9 @@ fn listen_once(
         if checked_sources.elapsed() >= Duration::from_millis(500) {
             let sources = mic::capture_sources().unwrap_or_default();
             session.set_mic_live(mic::external_present(&sources));
-            if mic::preferred(&sources, &[]).as_deref() != Some(device) {
+            if mic::preferred(&sources, known).as_deref() != Some(device) {
                 let _ = child.kill();
+                let _ = child.wait();
                 return Ok(());
             }
             checked_sources = Instant::now();
@@ -358,7 +360,8 @@ fn chunk_level(chunk: &[f32]) -> f32 {
         return 0.0;
     }
     let mean = chunk.iter().map(|sample| sample * sample).sum::<f32>() / chunk.len() as f32;
-    (mean.sqrt() * 8.0).clamp(0.0, 1.0)
+    // Keep ordinary speech inside the meter instead of pinning it at full.
+    (mean.sqrt() * 3.2).clamp(0.0, 1.0)
 }
 
 fn idle_watch(session: Shared) {
