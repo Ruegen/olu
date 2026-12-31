@@ -428,6 +428,21 @@ fn handle_http(
             String::new()
         };
         ("200 OK", reply)
+    } else if req.starts_with("POST /workspace") {
+        let slot = req
+            .split("\r\n\r\n")
+            .nth(1)
+            .unwrap_or("")
+            .trim()
+            .parse::<i64>()
+            .unwrap_or(0);
+        if (1..=10).contains(&slot) {
+            if let Ok(last) = workspace::last_workspace() {
+                let id = last - 10 + slot;
+                let _ = workspace::focus(id);
+            }
+        }
+        ("200 OK", "ok".into())
     } else if req.starts_with("POST /password") {
         // The password is accepted and then dropped. It is not stored or spoken.
         let _ = hear_tx.send(HearJob::Password);
