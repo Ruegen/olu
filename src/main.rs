@@ -360,8 +360,12 @@ fn chunk_level(chunk: &[f32]) -> f32 {
         return 0.0;
     }
     let mean = chunk.iter().map(|sample| sample * sample).sum::<f32>() / chunk.len() as f32;
-    // Keep ordinary speech inside the meter instead of pinning it at full.
-    (mean.sqrt() * 3.2).clamp(0.0, 1.0)
+    // Normal speech should move the waves. Quiet room noise stays near the bottom.
+    let rms = mean.sqrt();
+    if rms < 0.004 {
+        return 0.0;
+    }
+    ((rms - 0.004) * 12.0).clamp(0.0, 1.0)
 }
 
 fn idle_watch(session: Shared) {
