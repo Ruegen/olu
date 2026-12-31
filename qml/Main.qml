@@ -151,6 +151,71 @@ Window {
         }
     }
 
+    // Copy of the top-left desktop switch icons. The real bar stays behind fullscreen.
+    Row {
+        id: desktopSwitch
+        z: 20
+        x: 34
+        y: 3
+        spacing: 1
+        height: 20
+
+        Repeater {
+            model: 6
+            Item {
+                required property int index
+                readonly property int slot: index + 1
+                width: 20
+                height: 20
+
+                Text {
+                    visible: slot !== 6
+                    anchors.centerIn: parent
+                    text: String(slot)
+                    color: root.foregroundColor
+                    opacity: 0.45
+                    font.pixelSize: 13
+                }
+
+                Item {
+                    visible: slot === 6
+                    anchors.centerIn: parent
+                    width: 16
+                    height: 16
+                    Repeater {
+                        model: [
+                            [0, 0, 300, 20], [0, 20, 20, 260], [280, 20, 20, 260],
+                            [0, 280, 160, 20], [180, 280, 120, 20], [140, 20, 20, 20],
+                            [40, 40, 120, 20], [220, 40, 40, 20], [40, 60, 20, 180],
+                            [240, 60, 20, 180], [40, 240, 220, 20], [20, 140, 20, 20],
+                            [140, 260, 20, 20], [100, 110, 20, 40], [180, 110, 20, 40]
+                        ]
+                        Rectangle {
+                            required property var modelData
+                            x: modelData[0] * 16 / 300
+                            y: modelData[1] * 16 / 300
+                            width: Math.max(1, modelData[2] * 16 / 300)
+                            height: Math.max(1, modelData[3] * 16 / 300)
+                            color: root.accentColor
+                        }
+                    }
+                }
+
+                MouseArea {
+                    anchors.fill: parent
+                    onClicked: root.switchDesktop(slot)
+                }
+            }
+        }
+    }
+
+    function switchDesktop(slot) {
+        if (!root.endpoint) return
+        const xhr = new XMLHttpRequest()
+        xhr.open("POST", root.endpoint + "/workspace")
+        xhr.send(String(slot))
+    }
+
     Item {
         id: micBadge
         visible: root.micLive || root.micMissing
