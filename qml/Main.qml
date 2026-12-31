@@ -164,7 +164,7 @@ Window {
             anchors.margins: 14
             color: root.foregroundColor
             font.pixelSize: 16
-            text: "Password"
+            text: "Type the sudo password"
         }
 
         Rectangle {

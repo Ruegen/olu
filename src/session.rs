@@ -67,6 +67,33 @@ impl Session {
         self.view.mode = "idle".into();
     }
 
+    pub fn greet(&mut self) {
+        let line = format!("Hello. {} is ready.", crate::name::NAME);
+        self.view.text = line.clone();
+        let Some(engine) = self.voice.as_ref() else {
+            self.view.voice_down = true;
+            self.view.text = "Voice is down.\nCheck the speakers, then say try again.".into();
+            return;
+        };
+        let backend = engine.backend.clone();
+        match engine.speak(&line) {
+            Ok(samples) => {
+                self.view.voice_down = false;
+                let _ = std::fs::write(crate::paths::runtime_dir().join("last-voice"), &backend);
+                let _ = std::fs::write(crate::paths::runtime_dir().join("greeted"), &backend);
+                if self.player.play(&samples, 24_000).is_err() {
+                    self.view.voice_down = true;
+                }
+            }
+            Err(_) => {
+                self.view.voice_down = true;
+                self.view.text = "Voice is down.\nCheck the speakers, then say try again.".into();
+                return;
+            }
+        }
+        self.view.text.clear();
+    }
+
     pub fn hear(&mut self, text: &str) -> String {
         match intent::parse(text) {
             Intent::Stop => {
