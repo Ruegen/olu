@@ -50,7 +50,12 @@ impl Player {
         let target = desktop_sink();
         let wav = crate::paths::runtime_dir().join("reply-play.wav");
         std::fs::create_dir_all(crate::paths::runtime_dir())?;
-        crate::tts::write_wav(&wav, samples, rate)?;
+        // HDMI stays suspended until audio starts, and the first words were lost.
+        // Wake the sink, then lead with a short silence so the greeting stays whole.
+        wake_sink(&target);
+        let mut lead = vec![0.0f32; (rate as usize) * 8 / 10];
+        lead.extend_from_slice(samples);
+        crate::tts::write_wav(&wav, &lead, rate)?;
         let _ = std::fs::write(crate::paths::runtime_dir().join("last-sink"), &target);
         let duration = if rate == 0 {
             0.0
@@ -96,6 +101,24 @@ fn mark_reply_started() {
         .map(|d| d.as_millis())
         .unwrap_or(0);
     let _ = std::fs::write(crate::paths::runtime_dir().join("reply-started"), ms.to_string());
+}
+
+fn wake_sink(target: &str) {
+    let _ = pactl(&["suspend-sink", target, "0"]);
+    for _ in 0..20 {
+        let Ok(sinks) = pactl(&["list", "short", "sinks"]) else {
+            break;
+        };
+        let running = sinks.lines().any(|line| {
+            let mut parts = line.split('\t');
+            let _ = parts.next();
+            parts.next() == Some(target) && line.contains("RUNNING")
+        });
+        if running {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(40));
+    }
 }
 
 fn desktop_sink() -> String {

@@ -25,8 +25,10 @@ Window {
         background: "#131918",
         panel: "#202927",
         accent: "#d6b779",
-        foreground: "#ddd6bf"
+        foreground: "#ddd6bf",
+        font: "DejaVu Sans Mono"
     })
+    property string systemFont: "DejaVu Sans Mono"
     property string endpoint: ""
     property bool passwordOpen: false
     property bool passwordVisible: false
@@ -75,6 +77,7 @@ Window {
             root.panelColor = root.state.panel || "#202927";
             root.accentColor = root.state.accent || "#d6b779";
             root.foregroundColor = root.state.foreground || "#ddd6bf";
+            root.systemFont = root.state.font || root.systemFont;
             root.fieldColor = root.state.background || "#131918";
             root.lineText = root.state.text || "";
             root.talkMode = root.state.mode || "idle";
@@ -144,6 +147,7 @@ Window {
         width: Math.min(420, root.width * 0.36)
         wrapMode: Text.WordWrap
         color: root.foregroundColor
+        font.family: root.systemFont
         font.pixelSize: 28
         text: root.lineText
         Behavior on opacity {
@@ -174,6 +178,7 @@ Window {
                     text: String(slot)
                     color: root.foregroundColor
                     opacity: 0.45
+                    font.family: root.systemFont
                     font.pixelSize: 13
                 }
 
@@ -322,6 +327,7 @@ Window {
             anchors.top: parent.top
             anchors.margins: 14
             color: root.foregroundColor
+            font.family: root.systemFont
             font.pixelSize: 16
             text: "Type the sudo password"
         }
@@ -343,6 +349,7 @@ Window {
                 anchors.fill: parent
                 anchors.margins: 10
                 color: root.foregroundColor
+                font.family: root.systemFont
                 font.pixelSize: 22
                 echoMode: TextInput.Password
                 clip: true
