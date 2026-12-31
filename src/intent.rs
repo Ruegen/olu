@@ -4,6 +4,13 @@ pub enum Intent {
     Clear,
     Close,
     Hotkeys,
+    Settings,
+    TakeNote,
+    SeeNotes(String),
+    Email,
+    Browse(String),
+    Password,
+    Code,
     Talk(String),
 }
 
@@ -14,6 +21,18 @@ pub fn parse(text: &str) -> Intent {
         "clear" | "olu clear" | "please clear" => Intent::Clear,
         "close" | "olu close" | "please close" => Intent::Close,
         "hotkeys" | "olu hotkeys" | "what are the hotkeys" | "show hotkeys" => Intent::Hotkeys,
+        "olu settings" | "settings" | "marvis settings" => Intent::Settings,
+        "take notes" | "take a note" | "olu take notes" => Intent::TakeNote,
+        "see notes" | "show notes" | "olu see notes" => Intent::SeeNotes(String::new()),
+        "email" | "read email" | "check email" => Intent::Email,
+        "sudo" | "password" => Intent::Password,
+        "code" | "coding" => Intent::Code,
+        other if other.starts_with("browse ") => {
+            Intent::Browse(other.trim_start_matches("browse ").to_string())
+        }
+        other if other.starts_with("see notes ") => {
+            Intent::SeeNotes(other.trim_start_matches("see notes ").to_string())
+        }
         _ => Intent::Talk(text.trim().to_string()),
     }
 }

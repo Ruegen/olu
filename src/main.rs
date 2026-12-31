@@ -1,8 +1,10 @@
 mod asr;
+mod defaults;
 mod grok;
 mod intent;
 mod mood;
 mod name;
+mod notes;
 mod paths;
 mod player;
 mod session;
@@ -61,6 +63,21 @@ fn desktop() -> Result<()> {
     std::fs::write(runtime.join("endpoint"), format!("http://127.0.0.1:{port}"))?;
     let server_session = session.clone();
     thread::spawn(move || serve(listener, server_session));
+    let idle_session = session.clone();
+    thread::spawn(move || idle_watch(idle_session));
+    let _inhibit = Command::new("systemd-inhibit")
+        .args([
+            "--what=idle",
+            "--who=Olu",
+            "--why=talk desktop",
+            "--mode=block",
+            "sleep",
+            "infinity",
+        ])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn();
 
     let root = paths::repo_root();
     let mut child = Command::new("qml6")
@@ -71,6 +88,42 @@ fn desktop() -> Result<()> {
         .spawn()?;
     let _ = child.wait();
     Ok(())
+}
+
+fn idle_watch(session: Shared) {
+    let quiet = idle_seconds();
+    let mut silent_for = 0u64;
+    loop {
+        thread::sleep(std::time::Duration::from_secs(1));
+        silent_for += 1;
+        let mut guard = session.lock().expect("session");
+        if guard.view.mode != "idle" || !guard.view.text.is_empty() {
+            silent_for = 0;
+            if guard.view.bouncing {
+                guard.view.bouncing = false;
+            }
+            continue;
+        }
+        if silent_for >= quiet {
+            guard.view.bouncing = true;
+        }
+    }
+}
+
+fn idle_seconds() -> u64 {
+    let path = std::env::var_os("XDG_CONFIG_HOME")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| {
+            std::path::PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".config")
+        })
+        .join("omarchy/shell.json");
+    let Ok(text) = std::fs::read_to_string(path) else {
+        return 150;
+    };
+    let Ok(json) = serde_json::from_str::<serde_json::Value>(&text) else {
+        return 150;
+    };
+    json["idle"]["screensaver"].as_u64().unwrap_or(150)
 }
 
 fn serve(listener: TcpListener, session: Shared) {
