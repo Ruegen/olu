@@ -1,0 +1,209 @@
+mod asr;
+mod grok;
+mod intent;
+mod mood;
+mod name;
+mod paths;
+mod player;
+mod session;
+mod theme;
+mod tts;
+mod workspace;
+
+use anyhow::Result;
+use session::{Session, Shared};
+use std::io::{Read, Write};
+use std::net::TcpListener;
+use std::process::{Command, Stdio};
+use std::sync::{Arc, Mutex};
+use std::thread;
+
+fn main() -> Result<()> {
+    reexec_with_runtime()?;
+    let mut args = std::env::args().skip(1);
+    match args.next().as_deref() {
+        Some("workspace") => {
+            println!("{}", workspace::last_workspace()?);
+        }
+        Some("say") => {
+            let text = args.collect::<Vec<_>>().join(" ");
+            let mut session = Session::new(theme::Theme::load());
+            println!("{}", session.hear(&text));
+        }
+        Some("hear-wav") => {
+            let path = args.next().expect("wav path");
+            let asr = asr::Recognizer::load()?;
+            let text = asr.transcribe_wav(std::path::Path::new(&path))?;
+            println!("{text}");
+        }
+        Some("speak") => {
+            let text = args.next().expect("text");
+            let wav = args.next().expect("wav");
+            let voice = tts::VoiceEngine::open()?;
+            voice.speak_to_wav(&text, std::path::Path::new(&wav))?;
+            println!("{}", voice.backend);
+        }
+        Some("self-test") => self_test()?,
+        Some("toggle") | None => desktop()?,
+        Some(other) => anyhow::bail!("unknown command {other}"),
+    }
+    Ok(())
+}
+
+fn desktop() -> Result<()> {
+    let last = workspace::last_workspace()?;
+    workspace::focus(last)?;
+    let session: Shared = Arc::new(Mutex::new(Session::new(theme::Theme::load())));
+    let listener = TcpListener::bind("127.0.0.1:0")?;
+    let port = listener.local_addr()?.port();
+    let runtime = paths::runtime_dir();
+    std::fs::create_dir_all(&runtime)?;
+    std::fs::write(runtime.join("endpoint"), format!("http://127.0.0.1:{port}"))?;
+    let server_session = session.clone();
+    thread::spawn(move || serve(listener, server_session));
+
+    let root = paths::repo_root();
+    let mut child = Command::new("qml6")
+        .arg(root.join("qml/Main.qml"))
+        .env("QML_XHR_ALLOW_FILE_READ", "1")
+        .env("OLU_ROOT", root.display().to_string())
+        .stdin(Stdio::null())
+        .spawn()?;
+    let _ = child.wait();
+    Ok(())
+}
+
+fn serve(listener: TcpListener, session: Shared) {
+    for stream in listener.incoming().flatten() {
+        let mut stream = stream;
+        let mut buf = [0u8; 8192];
+        let Ok(n) = stream.read(&mut buf) else { continue };
+        let req = String::from_utf8_lossy(&buf[..n]);
+        let (status, body) = if req.starts_with("GET /state") {
+            let view = session.lock().expect("session").view.clone();
+            ("200 OK", serde_json::to_string(&view).unwrap_or_else(|_| "{}".into()))
+        } else if req.starts_with("POST /hear") {
+            let text = req.split("\r\n\r\n").nth(1).unwrap_or("").trim().to_string();
+            let reply = session.lock().expect("session").hear(&text);
+            ("200 OK", reply)
+        } else {
+            ("404 Not Found", "no".into())
+        };
+        let response = format!(
+            "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        );
+        let _ = stream.write_all(response.as_bytes());
+    }
+}
+
+fn self_test() -> Result<()> {
+    let mut failed = Vec::new();
+    let mut passed = Vec::new();
+
+    match workspace::last_workspace() {
+        Ok(id) => passed.push(format!("last workspace {id}")),
+        Err(err) => failed.push(format!("last workspace: {err}")),
+    }
+
+    let theme = theme::Theme::load();
+    if theme.background.starts_with('#') && theme.accent.starts_with('#') {
+        passed.push("theme colors".into());
+    } else {
+        failed.push("theme colors".into());
+    }
+
+    assert_eq!(intent::parse("stop"), intent::Intent::Stop);
+    assert_eq!(intent::parse("clear"), intent::Intent::Clear);
+    passed.push("stop and clear commands".into());
+
+    match grok::reply(&[], "Reply with exactly: olu-ok") {
+        Ok(text) if text.to_ascii_lowercase().contains("olu-ok") => passed.push("grok typed turn".into()),
+        Ok(text) => failed.push(format!("grok unexpected: {text}")),
+        Err(err) => failed.push(format!("grok: {err}")),
+    }
+
+    let fixture = paths::repo_root().join("fixtures/hello-heart.wav");
+    let opened = std::panic::catch_unwind(tts::VoiceEngine::open);
+    match opened.unwrap_or_else(|_| Err(anyhow::anyhow!("GPU voice runtime failed to load"))) {
+        Ok(voice) => match voice.speak_to_wav("Hello from Olu.", &fixture) {
+            Ok(()) => passed.push(format!("heart voice {}", voice.backend)),
+            Err(err) => failed.push(format!("heart voice: {err}")),
+        },
+        Err(err) => failed.push(format!("heart gpu: {err}")),
+    }
+
+    if !fixture.exists() {
+        let status = std::process::Command::new(std::env::current_exe()?)
+            .args(["speak", "Hello from Olu.", &fixture.display().to_string()])
+            .env("OLU_ALLOW_CPU_VOICE", "1")
+            .env(
+                "ORT_DYLIB_PATH",
+                paths::data_dir().join("runtime/onnxruntime-linux-x64-1.22.0/lib/libonnxruntime.so"),
+            )
+            .status()?;
+        if status.success() && fixture.exists() {
+            passed.push("cpu fixture wav for speech test".into());
+        } else {
+            failed.push("could not make a speech fixture".into());
+        }
+    }
+
+    if fixture.exists() {
+        match asr::Recognizer::load() {
+            Ok(asr) => match asr.transcribe_wav(&fixture) {
+                Ok(text) if !text.trim().is_empty() => {
+                    passed.push(format!("local speech fixture: {text}"));
+                }
+                Ok(_) => failed.push("local speech fixture empty".into()),
+                Err(err) => failed.push(format!("local speech: {err}")),
+            },
+            Err(err) => failed.push(format!("speech model: {err}")),
+        }
+    }
+
+    println!("passed:");
+    for item in &passed {
+        println!("  {item}");
+    }
+    println!("failed:");
+    for item in &failed {
+        println!("  {item}");
+    }
+    if failed.is_empty() {
+        Ok(())
+    } else {
+        anyhow::bail!("{} checks failed", failed.len())
+    }
+}
+
+fn reexec_with_runtime() -> Result<()> {
+    if std::env::var_os("OLU_RUNTIME_READY").is_some() {
+        return Ok(());
+    }
+    let Ok(lib) = tts::find_runtime() else {
+        return Ok(());
+    };
+    let mut paths = Vec::new();
+    if let Some(dir) = lib.parent() {
+        paths.push(dir.display().to_string());
+    }
+    paths.push("/opt/rocm/lib".into());
+    if let Some(home) = std::env::var_os("HOME") {
+        let torch = std::path::PathBuf::from(home)
+            .join(".local/share/aloud/venv-gpu/lib/python3.12/site-packages");
+        paths.push(torch.join("_rocm_sdk_libraries/lib").display().to_string());
+        paths.push(torch.join("_rocm_sdk_core/lib").display().to_string());
+    }
+    if let Ok(existing) = std::env::var("LD_LIBRARY_PATH") {
+        paths.push(existing);
+    }
+    let exe = std::env::current_exe()?;
+    let err = Command::new(exe)
+        .args(std::env::args().skip(1))
+        .env("OLU_RUNTIME_READY", "1")
+        .env("ORT_DYLIB_PATH", &lib)
+        .env("LD_LIBRARY_PATH", paths.join(":"))
+        .status()?;
+    std::process::exit(err.code().unwrap_or(1));
+}
