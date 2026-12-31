@@ -23,7 +23,7 @@ install -Dm755 target/release/olu ~/.local/bin/olu
 
 Bind Super+Alt+M to `olu toggle`. The talk desktop is always the last workspace on the focused monitor.
 
-Speech models: Telegram TinyASR `en-fa` and Silero VAD. Spoken voice: Kokoro Heart (`af_heart`). The voice model is meant to run on the GPU.
+Speech models: Telegram TinyASR `en-fa` and Silero VAD. Spoken voice: Kokoro Heart (`af_heart`). The voice tries the GPU first. If that GPU path cannot run the model, Heart still speaks from a CPU fallback so a reply is heard.
 
 Tests that do not need a microphone:
 
