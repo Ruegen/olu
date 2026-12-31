@@ -45,6 +45,10 @@ pub fn preferred(sources: &[Source], previous: &[Source]) -> Option<String> {
     sources.first().map(|s| s.name.clone())
 }
 
+pub fn external_present(sources: &[Source]) -> bool {
+    sources.iter().any(|source| is_external(&source.name))
+}
+
 fn is_external(name: &str) -> bool {
     let lower = name.to_ascii_lowercase();
     lower.contains("usb")
