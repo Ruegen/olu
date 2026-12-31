@@ -20,6 +20,8 @@ Window {
         bouncing: false,
         password: false,
         mic_live: false,
+        mic_missing: true,
+        mic_level: 0,
         background: "#131918",
         panel: "#202927",
         accent: "#d6b779",
@@ -36,6 +38,8 @@ Window {
     property string talkMode: "idle"
     property bool bouncing: false
     property bool micLive: false
+    property bool micMissing: true
+    property real micLevel: 0
     property bool replyShown: false
     property real replyOpacity: 0
 
@@ -76,6 +80,8 @@ Window {
             root.talkMode = root.state.mode || "idle";
             root.bouncing = root.state.bouncing === true;
             root.micLive = root.state.mic_live === true;
+            root.micMissing = root.state.mic_missing === true;
+            root.micLevel = root.state.mic_level || 0;
             if (root.state.reaction) omi.react(root.state.reaction);
             const open = root.state.password === true;
             root.passwordVisible = open;
@@ -147,17 +153,45 @@ Window {
 
     Item {
         id: micBadge
-        visible: root.micLive
+        visible: root.micLive || root.micMissing
+        opacity: root.micMissing ? 0.35 : 1
         anchors.top: parent.top
         anchors.right: parent.right
         anchors.margins: 28
-        width: 44
+        width: 92
         height: 44
         Accessible.role: Accessible.Graphic
-        Accessible.name: "Microphone in use"
+        Accessible.name: root.micMissing ? "Microphone unplugged" : "Microphone in use"
+
+        Item {
+            id: micWaves
+            visible: root.micLive
+            anchors.left: parent.left
+            anchors.verticalCenter: parent.verticalCenter
+            width: 40
+            height: 28
+
+            Repeater {
+                model: 4
+                Rectangle {
+                    required property int index
+                    width: 4
+                    height: 6 + root.micLevel * (10 + index * 4)
+                    color: root.accentColor
+                    anchors.bottom: parent.bottom
+                    x: index * 9
+                    Behavior on height {
+                        NumberAnimation { duration: 80; easing.type: Easing.OutCubic }
+                    }
+                }
+            }
+        }
 
         Rectangle {
-            anchors.fill: parent
+            anchors.right: parent.right
+            anchors.verticalCenter: parent.verticalCenter
+            width: 44
+            height: 44
             color: "transparent"
             border.width: 2
             border.color: root.accentColor
@@ -168,7 +202,8 @@ Window {
             width: 10
             height: 16
             radius: 0
-            anchors.horizontalCenter: parent.horizontalCenter
+            anchors.horizontalCenter: parent.right
+            anchors.horizontalCenterOffset: -22
             anchors.top: parent.top
             anchors.topMargin: 8
             color: root.accentColor
@@ -177,7 +212,8 @@ Window {
         Rectangle {
             width: 16
             height: 2
-            anchors.horizontalCenter: parent.horizontalCenter
+            anchors.horizontalCenter: parent.right
+            anchors.horizontalCenterOffset: -22
             anchors.bottom: parent.bottom
             anchors.bottomMargin: 10
             color: root.accentColor
@@ -186,10 +222,22 @@ Window {
         Rectangle {
             width: 2
             height: 8
-            anchors.horizontalCenter: parent.horizontalCenter
+            anchors.horizontalCenter: parent.right
+            anchors.horizontalCenterOffset: -22
             anchors.bottom: parent.bottom
             anchors.bottomMargin: 10
             color: root.accentColor
+        }
+
+        Rectangle {
+            visible: root.micMissing
+            width: 28
+            height: 2
+            color: root.foregroundColor
+            anchors.right: parent.right
+            anchors.rightMargin: 8
+            anchors.verticalCenter: parent.verticalCenter
+            rotation: -45
         }
 
         QtObject {

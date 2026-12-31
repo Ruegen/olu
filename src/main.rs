@@ -139,6 +139,10 @@ fn reply_delay(path: &std::path::Path) -> Result<()> {
     }
     let heard = committed.context("speech was not committed")?;
     let commit_at = commit_at.context("speech was not committed")?;
+    let commit_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis().saturating_sub(commit_at.elapsed().as_millis()))
+        .unwrap_or(0);
     let _ = std::fs::remove_file(paths::runtime_dir().join("reply-started"));
     let session = std::sync::Arc::new(session);
     let worker = session.clone();
@@ -148,23 +152,32 @@ fn reply_delay(path: &std::path::Path) -> Result<()> {
     let mut audio_at = None;
     while audio_at.is_none() && !handle.is_finished() {
         if paths::runtime_dir().join("reply-started").exists() {
+            if audio_at.is_none() {
+                audio_at = Some(std::time::Instant::now());
+            }
             shown = session.view().text;
             if !shown.is_empty() {
-                audio_at = Some(std::time::Instant::now());
                 break;
             }
         }
         std::thread::sleep(Duration::from_millis(5));
     }
     let reply = handle.join().unwrap_or_else(|_| String::new());
+    if audio_at.is_none() && paths::runtime_dir().join("reply-started").exists() {
+        shown = session.view().text;
+        audio_at = Some(std::time::Instant::now());
+    }
     let audio_at = audio_at.context("reply audio did not start")?;
     if shown.is_empty() {
         shown = session.view().text;
     }
-    println!(
-        "heard: {heard}\nreply: {reply}\nshown: {shown}\ndelay_ms: {}",
-        audio_at.duration_since(commit_at).as_millis()
-    );
+    let started_ms = std::fs::read_to_string(paths::runtime_dir().join("reply-started"))
+        .ok()
+        .and_then(|text| text.trim().parse::<u128>().ok())
+        .unwrap_or(commit_ms);
+    let delay_ms = started_ms.saturating_sub(commit_ms);
+    let _ = (audio_at, commit_at);
+    println!("heard: {heard}\nreply: {reply}\nshown: {shown}\ndelay_ms: {delay_ms}");
     Ok(())
 }
 
@@ -306,9 +319,11 @@ fn listen_once(
         }
         let chunk = mic::read_chunk(&mut child, 1600)?;
         if speaking.load(std::sync::atomic::Ordering::SeqCst) {
+            session.set_mic_level(0.0);
             was_speaking = true;
             continue;
         }
+        session.set_mic_level(chunk_level(&chunk));
         if was_speaking {
             // Drop the speaker tail still in the room after playback ends.
             for _ in 0..8 {
@@ -338,6 +353,14 @@ fn listen_once(
             }
         }
     }
+}
+
+fn chunk_level(chunk: &[f32]) -> f32 {
+    if chunk.is_empty() {
+        return 0.0;
+    }
+    let mean = chunk.iter().map(|sample| sample * sample).sum::<f32>() / chunk.len() as f32;
+    (mean.sqrt() * 8.0).clamp(0.0, 1.0)
 }
 
 fn idle_watch(session: Shared) {
