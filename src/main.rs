@@ -73,8 +73,11 @@ fn main() -> Result<()> {
 }
 
 fn desktop() -> Result<()> {
-    let last = workspace::last_workspace()?;
-    workspace::focus(last)?;
+    let talk = std::env::var("OLU_WORKSPACE")
+        .ok()
+        .and_then(|value| value.parse().ok())
+        .unwrap_or(workspace::last_workspace()?);
+    workspace::focus(talk)?;
     let session: Shared = Arc::new(Mutex::new(Session::new(theme::Theme::load())));
     let listener = TcpListener::bind("127.0.0.1:0")?;
     let port = listener.local_addr()?.port();
@@ -100,6 +103,12 @@ fn desktop() -> Result<()> {
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn();
+
+    let greet_session = session.clone();
+    thread::spawn(move || {
+        thread::sleep(std::time::Duration::from_millis(700));
+        greet_session.lock().expect("session").greet();
+    });
 
     let root = paths::repo_root();
     let mut child = Command::new("qml6")
