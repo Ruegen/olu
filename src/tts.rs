@@ -33,7 +33,9 @@ impl VoiceEngine {
         if std::env::var_os("OLU_ALLOW_CPU_VOICE").is_none() {
             builder = builder
                 .with_execution_providers([
-                    ort::execution_providers::ROCmExecutionProvider::default().build(),
+                    ort::execution_providers::MIGraphXExecutionProvider::default()
+                        .with_device_id(0)
+                        .build(),
                 ])
                 .map_err(|e| anyhow::anyhow!("GPU voice provider: {e}"))?;
         }
@@ -51,7 +53,7 @@ impl VoiceEngine {
             backend: if std::env::var_os("OLU_ALLOW_CPU_VOICE").is_some() {
                 "cpu-fixture".into()
             } else {
-                "ROCm".into()
+                "MIGraphX".into()
             },
         })
     }
@@ -185,7 +187,7 @@ pub fn find_runtime() -> Result<PathBuf> {
         }
     }
     let preferred = paths::data_dir()
-        .join("runtime/ort-gfx1031/onnxruntime/capi/libonnxruntime.so");
+        .join("runtime/onnxruntime-linux-x64-rocm-1.23.2/lib/libonnxruntime.so");
     if preferred.exists() {
         return Ok(preferred);
     }
