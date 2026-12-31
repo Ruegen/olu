@@ -4,6 +4,7 @@ use std::fs;
 #[derive(Debug, Clone)]
 pub struct Theme {
     pub background: String,
+    pub panel: String,
     pub accent: String,
     pub foreground: String,
 }
@@ -13,6 +14,7 @@ impl Theme {
         let text = fs::read_to_string(paths::theme_colors()).unwrap_or_default();
         Self {
             background: color(&text, "background").unwrap_or_else(|| "#131918".into()),
+            panel: color(&text, "lighter_background").unwrap_or_else(|| "#202927".into()),
             accent: color(&text, "accent").unwrap_or_else(|| "#d6b779".into()),
             foreground: color(&text, "foreground").unwrap_or_else(|| "#ddd6bf".into()),
         }

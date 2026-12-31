@@ -159,6 +159,9 @@ fn listen_once(session: &Shared, recognizer: &asr::Recognizer, device: &str) -> 
                 }
                 let _ = std::fs::write(paths::runtime_dir().join("heard"), text.trim());
                 let mut guard = session.lock().expect("session");
+                if guard.view.password {
+                    continue;
+                }
                 guard.hear(text.trim());
             }
         }
@@ -219,6 +222,10 @@ fn serve(listener: TcpListener, session: Shared) {
             let text = req.split("\r\n\r\n").nth(1).unwrap_or("").trim().to_string();
             let reply = session.lock().expect("session").hear(&text);
             ("200 OK", reply)
+        } else if req.starts_with("POST /password") {
+            // The password is accepted and then dropped. It is not stored or spoken.
+            session.lock().expect("session").clear_password();
+            ("200 OK", "ok".into())
         } else {
             ("404 Not Found", "no".into())
         };
