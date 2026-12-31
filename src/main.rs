@@ -2,6 +2,7 @@ mod asr;
 mod defaults;
 mod grok;
 mod intent;
+mod mic;
 mod mood;
 mod name;
 mod noise;
@@ -84,6 +85,8 @@ fn desktop() -> Result<()> {
     thread::spawn(move || serve(listener, server_session));
     let idle_session = session.clone();
     thread::spawn(move || idle_watch(idle_session));
+    let mic_session = session.clone();
+    thread::spawn(move || listen(mic_session));
     let _inhibit = Command::new("systemd-inhibit")
         .args([
             "--what=idle",
@@ -107,6 +110,59 @@ fn desktop() -> Result<()> {
         .spawn()?;
     let _ = child.wait();
     Ok(())
+}
+
+fn listen(session: Shared) {
+    let Ok(recognizer) = asr::Recognizer::load() else {
+        return;
+    };
+    let mut known = mic::capture_sources().unwrap_or_default();
+    let mut active = mic::preferred(&known, &[]);
+    loop {
+        let sources = mic::capture_sources().unwrap_or_default();
+        if let Some(next) = mic::preferred(&sources, &known) {
+            if active.as_deref() != Some(next.as_str()) {
+                active = Some(next);
+            }
+        }
+        known = sources;
+        let Some(device) = active.clone() else {
+            thread::sleep(std::time::Duration::from_secs(1));
+            continue;
+        };
+        let _ = std::fs::write(paths::runtime_dir().join("mic"), &device);
+        if let Err(_err) = listen_once(&session, &recognizer, &device) {
+            thread::sleep(std::time::Duration::from_millis(400));
+        }
+    }
+}
+
+fn listen_once(session: &Shared, recognizer: &asr::Recognizer, device: &str) -> anyhow::Result<()> {
+    let mut child = mic::start(device)?;
+    let mut asr = tinyasr::Session::new(&recognizer.models, &["en"], Default::default());
+    loop {
+        let sources = mic::capture_sources().unwrap_or_default();
+        if mic::preferred(&sources, &[]).as_deref() != Some(device) {
+            let _ = child.kill();
+            return Ok(());
+        }
+        let chunk = mic::read_chunk(&mut child, 1600)?;
+        for event in asr.push(&chunk) {
+            if let tinyasr::Event::Commit(words) = event {
+                let text = words
+                    .into_iter()
+                    .map(|word| word.text)
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                if text.trim().is_empty() {
+                    continue;
+                }
+                let _ = std::fs::write(paths::runtime_dir().join("heard"), text.trim());
+                let mut guard = session.lock().expect("session");
+                guard.hear(text.trim());
+            }
+        }
+    }
 }
 
 fn idle_watch(session: Shared) {

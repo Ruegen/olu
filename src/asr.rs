@@ -4,7 +4,7 @@ use hound::WavReader;
 use std::path::Path;
 
 pub struct Recognizer {
-    models: tinyasr::Models,
+    pub(crate) models: tinyasr::Models,
 }
 
 impl Recognizer {
