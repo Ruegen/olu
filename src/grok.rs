@@ -69,12 +69,13 @@ pub fn reply(history: &[(String, String)], user: &str) -> Result<String> {
             note_route("local llama3.2");
             Ok(text)
         }
-        Err(local_err) => {
-            let text = reasoning_reply(&prompt)
-                .with_context(|| format!("local reply failed: {local_err}"))?;
-            note_route("grok-4.7 reasoning");
-            Ok(text)
-        }
+        Err(_) => match local_reply(&prompt) {
+            Ok(text) => {
+                note_route("local llama3.2");
+                Ok(text)
+            }
+            Err(local_err) => Err(local_err),
+        },
     }
 }
 
@@ -188,7 +189,7 @@ fn http_get(path: &str) -> Result<String> {
 
 fn http_post(path: &str, body: &str) -> Result<String> {
     let mut stream = TcpStream::connect(OLLAMA).context("connect ollama")?;
-    stream.set_read_timeout(Some(Duration::from_secs(8)))?;
+    stream.set_read_timeout(Some(Duration::from_secs(20)))?;
     stream.set_write_timeout(Some(Duration::from_secs(2)))?;
     let req = format!(
         "POST {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
