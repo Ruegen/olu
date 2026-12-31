@@ -14,6 +14,8 @@ pub struct View {
     pub text: String,
     pub reaction: String,
     pub voice_down: bool,
+    pub bouncing: bool,
+    pub password: bool,
     pub background: String,
     pub accent: String,
     pub foreground: String,
@@ -44,6 +46,8 @@ impl Session {
                 },
                 reaction: String::new(),
                 voice_down,
+                bouncing: false,
+                password: false,
                 background: theme.background,
                 accent: theme.accent,
                 foreground: theme.foreground,
@@ -69,6 +73,8 @@ impl Session {
                 self.history.clear();
                 self.view.mode = "idle".into();
                 self.view.reaction.clear();
+                self.view.bouncing = false;
+                self.view.password = false;
                 self.view.text = if self.view.voice_down {
                     "Voice is down.\nCheck the speakers, then say try again.".into()
                 } else {
@@ -88,7 +94,54 @@ impl Session {
                 self.view.mode = "idle".into();
                 self.view.text.clone()
             }
-            Intent::Talk(line) => self.talk(&line),
+            Intent::Settings => {
+                let browser = crate::defaults::browser();
+                let email = crate::defaults::email();
+                self.view.text = format!("Heart\nMichael\n{browser}\n{email}");
+                "Would you like setting suggestions?".into()
+            }
+            Intent::TakeNote => {
+                self.view.mode = "listening".into();
+                self.view.text = "Note".into();
+                let _ = std::fs::create_dir_all(crate::paths::runtime_dir());
+                let _ = std::fs::write(crate::paths::runtime_dir().join("note-wait"), "1");
+                "note".into()
+            }
+            Intent::SeeNotes(query) => {
+                self.view.mode = "working".into();
+                let hits = crate::notes::closest(&query).unwrap_or_default();
+                self.view.text = if hits.is_empty() {
+                    "No notes.".into()
+                } else {
+                    hits.join("\n")
+                };
+                self.view.text.clone()
+            }
+            Intent::Email => self.email(),
+            Intent::Password => {
+                self.view.password = true;
+                self.view.mode = "sudo".into();
+                "password".into()
+            }
+            Intent::Code => {
+                self.view.mode = "working".into();
+                self.view.text = "Working.".into();
+                let reply = self.talk("Say only: I'm done.");
+                self.view.text.clear();
+                reply
+            }
+            Intent::Browse(query) => self.talk(&format!("Summarize this for reading aloud, briefly: {query}")),
+            Intent::Talk(line) => {
+                let waiting = crate::paths::runtime_dir().join("note-wait");
+                if self.view.text == "Note" || waiting.exists() {
+                    let _ = std::fs::remove_file(&waiting);
+                    let _ = crate::notes::save(&line);
+                    self.view.text = line.clone();
+                    self.view.mode = "idle".into();
+                    return "saved".into();
+                }
+                self.talk(&line)
+            }
         }
     }
 
@@ -122,6 +175,32 @@ impl Session {
                 self.view.mode = "confused".into();
                 self.note_failure(&err.to_string());
                 err.to_string()
+            }
+        }
+    }
+
+    fn email(&mut self) -> String {
+        self.view.mode = "working".into();
+        let cli = "/home/ruegen/.local/share/omamail/bin/omamail";
+        if !std::path::Path::new(cli).exists() {
+            self.view.text = "Would you like to choose an email client?".into();
+            return self.view.text.clone();
+        }
+        let out = std::process::Command::new(cli)
+            .args(["list", "--json"])
+            .output();
+        match out {
+            Ok(out) if out.status.success() => {
+                let text = String::from_utf8_lossy(&out.stdout);
+                self.view.text = text.chars().take(280).collect();
+                let spoken = "Here is the mail.";
+                let _ = crate::tts::speak_reply(spoken);
+                self.view.mode = "idle".into();
+                spoken.into()
+            }
+            _ => {
+                self.view.text = "Would you like to choose an email client?".into();
+                self.view.text.clone()
             }
         }
     }

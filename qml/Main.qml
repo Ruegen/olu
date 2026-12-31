@@ -17,6 +17,8 @@ Window {
         text: "",
         reaction: "",
         voice_down: false,
+        bouncing: false,
+        password: false,
         background: "#131918",
         accent: "#d6b779",
         foreground: "#ddd6bf"
@@ -69,8 +71,8 @@ Window {
         id: omi
         width: 280
         height: 280
-        anchors.centerIn: parent
-        anchors.horizontalCenterOffset: state.text ? -220 : 0
+        x: state.bouncing ? bounce.x : (root.width - width) / 2 + (state.text ? -220 : 0)
+        y: state.bouncing ? bounce.y : (root.height - height) / 2
         color: state.accent || "#d6b779"
         mode: state.mode || "idle"
         Behavior on anchors.horizontalCenterOffset {
@@ -88,6 +90,41 @@ Window {
         color: state.foreground || "#ddd6bf"
         font.pixelSize: 28
         text: state.text || ""
+    }
+
+    QtObject {
+        id: bounce
+        property real x: 40
+        property real y: 40
+        property real dx: 3
+        property real dy: 2
+    }
+
+    Timer {
+        interval: 16
+        running: state.bouncing
+        repeat: true
+        onTriggered: {
+            bounce.x += bounce.dx;
+            bounce.y += bounce.dy;
+            if (bounce.x < 0 || bounce.x + omi.width > root.width) bounce.dx *= -1;
+            if (bounce.y < 0 || bounce.y + omi.height > root.height) bounce.dy *= -1;
+        }
+    }
+
+    Rectangle {
+        visible: state.password
+        anchors.centerIn: parent
+        width: 360
+        height: 72
+        color: "transparent"
+        border.width: 1
+        border.color: state.accent
+        Text {
+            anchors.centerIn: parent
+            color: state.foreground
+            text: "Password"
+        }
     }
 
     Shortcut {
