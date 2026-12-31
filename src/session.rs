@@ -23,6 +23,7 @@ pub struct Session {
     pub view: View,
     history: Vec<(String, String)>,
     player: Player,
+    #[allow(dead_code)]
     voice: Option<VoiceEngine>,
     last_failure: Option<String>,
     previous_workspace: Option<i64>,
@@ -30,11 +31,8 @@ pub struct Session {
 
 impl Session {
     pub fn new(theme: crate::theme::Theme) -> Self {
-        let voice = match VoiceEngine::open() {
-            Ok(engine) => Some(engine),
-            Err(_) => None,
-        };
-        let voice_down = voice.is_none();
+        let voice = VoiceEngine::open().ok();
+        let voice_down = false;
         Self {
             view: View {
                 name: NAME.to_string(),
@@ -105,15 +103,18 @@ impl Session {
                 if let Some(reaction) = mood::mood_for_reply(&answer) {
                     self.view.reaction = reaction.into();
                 }
-                if let Some(voice) = &self.voice {
-                    match voice.speak(&answer) {
-                        Ok(samples) => {
-                            let _ = self.player.play(&samples, 24_000);
+                match crate::tts::speak_reply(&answer) {
+                    Ok((samples, backend)) => {
+                        self.view.voice_down = false;
+                        let _ = std::fs::write(
+                            crate::paths::runtime_dir().join("last-voice"),
+                            backend,
+                        );
+                        if let Err(err) = self.player.play(&samples, 24_000) {
+                            self.note_failure(&err.to_string());
                         }
-                        Err(err) => self.note_failure(&err.to_string()),
                     }
-                } else {
-                    self.note_failure("voice");
+                    Err(err) => self.note_failure(&err.to_string()),
                 }
                 answer
             }

@@ -94,6 +94,40 @@ impl VoiceEngine {
     }
 }
 
+/// Speak on the GPU when that path works. On this RX 6700 the ROCm kernels fail,
+/// so Heart falls back to the CPU runtime and still returns audio.
+pub fn speak_reply(text: &str) -> Result<(Vec<f32>, String)> {
+    if std::env::var_os("OLU_ALLOW_CPU_VOICE").is_none() {
+        if let Ok(engine) = VoiceEngine::open() {
+            if let Ok(samples) = engine.speak(text) {
+                return Ok((samples, engine.backend));
+            }
+        }
+    }
+    let wav = paths::runtime_dir().join("reply.wav");
+    std::fs::create_dir_all(paths::runtime_dir())?;
+    let cpu = paths::data_dir().join("runtime/onnxruntime-linux-x64-1.22.0/lib/libonnxruntime.so");
+    let status = std::process::Command::new(std::env::current_exe()?)
+        .args(["speak", text, &wav.display().to_string()])
+        .env("OLU_ALLOW_CPU_VOICE", "1")
+        .env("OLU_RUNTIME_READY", "1")
+        .env("ORT_DYLIB_PATH", cpu)
+        .status()?;
+    if !status.success() {
+        anyhow::bail!("Heart fallback produced no audio");
+    }
+    Ok((read_wav(&wav)?, "cpu-fallback".into()))
+}
+
+fn read_wav(path: &Path) -> Result<Vec<f32>> {
+    let mut reader = hound::WavReader::open(path)?;
+    let samples = reader
+        .samples::<i16>()
+        .map(|s| s.unwrap_or(0) as f32 / i16::MAX as f32)
+        .collect();
+    Ok(samples)
+}
+
 pub fn write_wav(path: &Path, samples: &[f32], rate: u32) -> Result<()> {
     let spec = hound::WavSpec {
         channels: 1,
