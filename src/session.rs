@@ -17,6 +17,7 @@ pub struct View {
     pub bouncing: bool,
     pub password: bool,
     pub background: String,
+    pub panel: String,
     pub accent: String,
     pub foreground: String,
 }
@@ -49,6 +50,7 @@ impl Session {
                 bouncing: false,
                 password: false,
                 background: theme.background,
+                panel: theme.panel,
                 accent: theme.accent,
                 foreground: theme.foreground,
             },
@@ -58,6 +60,11 @@ impl Session {
             last_failure: None,
             previous_workspace: crate::workspace::active_workspace().ok(),
         }
+    }
+
+    pub fn clear_password(&mut self) {
+        self.view.password = false;
+        self.view.mode = "idle".into();
     }
 
     pub fn hear(&mut self, text: &str) -> String {

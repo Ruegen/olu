@@ -20,10 +20,17 @@ Window {
         bouncing: false,
         password: false,
         background: "#131918",
+        panel: "#202927",
         accent: "#d6b779",
         foreground: "#ddd6bf"
     })
     property string endpoint: ""
+    property bool passwordOpen: false
+    property bool passwordVisible: false
+    property string panelColor: "#202927"
+    property string accentColor: "#d6b779"
+    property string foregroundColor: "#ddd6bf"
+    property string fieldColor: "#131918"
 
     function readEndpoint() {
         const xhr = new XMLHttpRequest();
@@ -54,7 +61,19 @@ Window {
             if (xhr.readyState !== XMLHttpRequest.DONE || xhr.status !== 200) return;
             root.state = JSON.parse(xhr.responseText);
             root.color = root.state.background;
+            root.panelColor = root.state.panel || "#202927";
+            root.accentColor = root.state.accent || "#d6b779";
+            root.foregroundColor = root.state.foreground || "#ddd6bf";
+            root.fieldColor = root.state.background || "#131918";
             if (root.state.reaction) omi.react(root.state.reaction);
+            const open = root.state.password === true;
+            root.passwordVisible = open;
+            if (open && !root.passwordOpen) {
+                root.requestActivate();
+                passwordField.forceActiveFocus();
+            }
+            if (!open) passwordField.text = "";
+            root.passwordOpen = open;
         };
         xhr.open("GET", root.endpoint + "/state");
         xhr.send();
@@ -113,27 +132,95 @@ Window {
     }
 
     Rectangle {
-        visible: state.password
+        id: passwordShadow
+        visible: root.passwordVisible
         anchors.centerIn: parent
-        width: 360
-        height: 72
-        color: "transparent"
+        anchors.horizontalCenterOffset: 3
+        anchors.verticalCenterOffset: 4
+        width: 420
+        height: 120
+        color: "#000000"
+        opacity: 0.4
+        z: 10
+    }
+
+    Rectangle {
+        id: passwordBox
+        objectName: "passwordBox"
+        visible: root.passwordVisible
+        anchors.centerIn: parent
+        width: 420
+        height: 120
+        color: root.panelColor
         border.width: 1
-        border.color: state.accent
+        border.color: root.accentColor
+        z: 11
+
         Text {
-            anchors.centerIn: parent
-            color: state.foreground
+            id: passwordLabel
+            anchors.left: parent.left
+            anchors.right: parent.right
+            anchors.top: parent.top
+            anchors.margins: 14
+            color: root.foregroundColor
+            font.pixelSize: 16
             text: "Password"
         }
+
+        Rectangle {
+            anchors.left: parent.left
+            anchors.right: parent.right
+            anchors.bottom: parent.bottom
+            anchors.margins: 14
+            anchors.top: passwordLabel.bottom
+            anchors.topMargin: 8
+            color: root.fieldColor
+            border.width: passwordField.activeFocus ? 2 : 1
+            border.color: root.accentColor
+
+            TextInput {
+                id: passwordField
+                objectName: "passwordField"
+                anchors.fill: parent
+                anchors.margins: 10
+                color: root.foregroundColor
+                font.pixelSize: 22
+                echoMode: TextInput.Password
+                clip: true
+                focus: passwordBox.visible
+                selectByMouse: true
+                Keys.onReturnPressed: root.submitPassword()
+                Keys.onEnterPressed: root.submitPassword()
+                Keys.onEscapePressed: root.cancelPassword()
+            }
+        }
+    }
+
+    function submitPassword() {
+        if (!root.endpoint || passwordField.text.length === 0) return
+        const xhr = new XMLHttpRequest()
+        xhr.open("POST", root.endpoint + "/password")
+        xhr.send(passwordField.text)
+        passwordField.text = ""
+    }
+
+    function cancelPassword() {
+        passwordField.text = ""
+        if (!root.endpoint) return
+        const xhr = new XMLHttpRequest()
+        xhr.open("POST", root.endpoint + "/hear")
+        xhr.send("clear")
     }
 
     Shortcut {
         sequence: "Esc"
+        enabled: !root.passwordVisible
         onActivated: Qt.quit()
     }
 
     Shortcut {
         sequence: "q"
+        enabled: !root.passwordVisible
         onActivated: Qt.quit()
     }
 }
