@@ -9,6 +9,45 @@ use std::time::{Duration, Instant};
 
 const OLLAMA: &str = "127.0.0.1:11434";
 const LOCAL_MODEL: &str = "llama3.2";
+const REASONING_MODEL: &str = "grok-4.7";
+pub const THINK_NOTICE: &str =
+    "I'm going to need to think about that, give me a moment.";
+
+pub fn challenging(user: &str) -> bool {
+    let lower = user.to_ascii_lowercase();
+    let words: Vec<&str> = lower
+        .split(|ch: char| !ch.is_ascii_alphanumeric())
+        .filter(|word| !word.is_empty())
+        .collect();
+    if words.len() >= 28 {
+        return true;
+    }
+    const HARD: &[&str] = &[
+        "algorithm",
+        "analyze",
+        "analyse",
+        "architecture",
+        "compiler",
+        "deadlock",
+        "debug",
+        "debugging",
+        "derive",
+        "implement",
+        "proof",
+        "prove",
+        "refactor",
+        "regex",
+    ];
+    if words.iter().any(|word| HARD.contains(word)) {
+        return true;
+    }
+    lower.contains("step by step")
+        || lower.contains("explain why")
+        || lower.contains("write a program")
+        || lower.contains("write a function")
+        || lower.contains("lock-free")
+        || lower.contains("race condition")
+}
 
 pub fn reply(history: &[(String, String)], user: &str) -> Result<String> {
     if let Ok(fixed) = std::env::var("OLU_TEST_REPLY") {
@@ -20,10 +59,27 @@ pub fn reply(history: &[(String, String)], user: &str) -> Result<String> {
         return Ok(fixed);
     }
     let prompt = prompt(history, user);
-    match local_reply(&prompt) {
-        Ok(text) => Ok(text),
-        Err(local_err) => cloud_reply(&prompt).with_context(|| format!("local reply failed: {local_err}")),
+    if challenging(user) {
+        let text = reasoning_reply(&prompt)?;
+        note_route("grok-4.7 reasoning");
+        return Ok(text);
     }
+    match local_reply(&prompt) {
+        Ok(text) => {
+            note_route("local llama3.2");
+            Ok(text)
+        }
+        Err(local_err) => {
+            let text = reasoning_reply(&prompt)
+                .with_context(|| format!("local reply failed: {local_err}"))?;
+            note_route("grok-4.7 reasoning");
+            Ok(text)
+        }
+    }
+}
+
+fn note_route(route: &str) {
+    let _ = std::fs::write(crate::paths::runtime_dir().join("last-route"), route);
 }
 
 pub fn ensure_local() {
@@ -70,14 +126,22 @@ fn local_reply(prompt: &str) -> Result<String> {
     Ok(text)
 }
 
-fn cloud_reply(prompt: &str) -> Result<String> {
+fn reasoning_reply(prompt: &str) -> Result<String> {
     let out = Command::new("grok")
         .args([
+            "-m",
+            REASONING_MODEL,
+            "--reasoning-effort",
+            "high",
             "-p",
             prompt,
             "--disable-web-search",
             "--output-format",
             "plain",
+            "--max-turns",
+            "1",
+            "--no-memory",
+            "--no-subagents",
         ])
         .output()
         .context("start grok")?;
@@ -142,4 +206,24 @@ fn read_http_body(stream: &mut TcpStream) -> Result<String> {
         anyhow::bail!("empty ollama response");
     }
     Ok(body)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::challenging;
+
+    #[test]
+    fn ordinary_talk_stays_off_the_hard_path() {
+        assert!(!challenging("Can you hear me?"));
+        assert!(!challenging("What time is it?"));
+        assert!(!challenging("Tell me a joke."));
+    }
+
+    #[test]
+    fn challenging_asks_use_the_slower_path() {
+        assert!(challenging(
+            "Write a program that finds a race condition in a lock-free queue."
+        ));
+        assert!(challenging("Explain why this deadlock happens, step by step."));
+    }
 }

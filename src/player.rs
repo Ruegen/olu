@@ -58,14 +58,14 @@ impl Player {
             samples.len() as f32 / rate as f32
         };
         if std::env::var_os("OLU_SILENT").is_some() {
-            let _ = std::fs::write(crate::paths::runtime_dir().join("reply-started"), "1");
+            mark_reply_started();
             on_progress(1.0);
             return Ok(());
         }
         let mut child = std::process::Command::new("pw-play")
             .args(["--target", &target, &wav.display().to_string()])
             .spawn()?;
-        let _ = std::fs::write(crate::paths::runtime_dir().join("reply-started"), "1");
+        mark_reply_started();
         let started = Instant::now();
         on_progress(0.0);
         loop {
@@ -88,6 +88,14 @@ impl Player {
         on_progress(1.0);
         Ok(())
     }
+}
+
+fn mark_reply_started() {
+    let ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis())
+        .unwrap_or(0);
+    let _ = std::fs::write(crate::paths::runtime_dir().join("reply-started"), ms.to_string());
 }
 
 fn desktop_sink() -> String {

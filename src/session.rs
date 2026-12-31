@@ -18,6 +18,8 @@ pub struct View {
     pub bouncing: bool,
     pub password: bool,
     pub mic_live: bool,
+    pub mic_missing: bool,
+    pub mic_level: f32,
     pub background: String,
     pub panel: String,
     pub accent: String,
@@ -36,6 +38,8 @@ pub struct Session {
     pub player: Player,
     voice: Mutex<Option<VoiceEngine>>,
     mic_live: AtomicBool,
+    mic_level: std::sync::atomic::AtomicU32,
+    mic_missing: AtomicBool,
 }
 
 impl Session {
@@ -57,6 +61,8 @@ impl Session {
                     bouncing: false,
                     password: false,
                     mic_live: false,
+                    mic_missing: true,
+                    mic_level: 0.0,
                     background: theme.background,
                     panel: theme.panel,
                     accent: theme.accent,
@@ -69,12 +75,16 @@ impl Session {
             player: Player::new(),
             voice: Mutex::new(voice),
             mic_live: AtomicBool::new(false),
+            mic_level: std::sync::atomic::AtomicU32::new(0),
+            mic_missing: AtomicBool::new(true),
         }
     }
 
     pub fn view(&self) -> View {
         let mut view = self.inner.lock().expect("session").view.clone();
         view.mic_live = self.mic_live.load(Ordering::SeqCst);
+        view.mic_missing = self.mic_missing.load(Ordering::SeqCst);
+        view.mic_level = self.mic_level.load(Ordering::SeqCst) as f32 / 1000.0;
         view
     }
 
@@ -84,7 +94,18 @@ impl Session {
 
     pub fn set_mic_live(&self, live: bool) {
         self.mic_live.store(live, Ordering::SeqCst);
-        self.inner.lock().expect("session").view.mic_live = live;
+        self.mic_missing.store(!live, Ordering::SeqCst);
+        if !live {
+            self.set_mic_level(0.0);
+        }
+        let mut inner = self.inner.lock().expect("session");
+        inner.view.mic_live = live;
+        inner.view.mic_missing = !live;
+    }
+
+    pub fn set_mic_level(&self, level: f32) {
+        let scaled = (level.clamp(0.0, 1.0) * 1000.0).round() as u32;
+        self.mic_level.store(scaled, Ordering::SeqCst);
     }
 
     pub fn idle_tick(&self, silent_for: u64, quiet: u64) -> u64 {
@@ -295,9 +316,23 @@ impl Session {
     }
 
     fn talk(&self, line: &str) -> String {
+        let notice = crate::paths::runtime_dir().join("think-notice");
+        let _ = std::fs::remove_file(&notice);
+        if grok::challenging(line) {
+            let _ = std::fs::create_dir_all(crate::paths::runtime_dir());
+            let _ = std::fs::write(&notice, grok::THINK_NOTICE);
+            if std::env::var_os("OLU_TEST_REPLY").is_none() {
+                self.speak_answer(grok::THINK_NOTICE);
+            }
+        }
         let history = {
             let mut inner = self.inner.lock().expect("session");
-            inner.view.mode = "thinking".into();
+            // Ordinary chat keeps the light idle bob. Deep thought uses thinking.
+            inner.view.mode = if grok::challenging(line) {
+                "thinking".into()
+            } else {
+                "idle".into()
+            };
             inner.view.text.clear();
             inner.view.reaction.clear();
             inner.history.clone()
@@ -492,7 +527,7 @@ mod tests {
             waited < Duration::from_millis(150),
             "thinking stalled the view for {waited:?}"
         );
-        assert_eq!(view.mode, "thinking");
+        assert_eq!(view.mode, "idle");
         let reply = handle.join().expect("hear thread");
         assert_eq!(reply, "Yes, I can hear you. What do you need?");
         let shown = session.view().text;
@@ -502,5 +537,45 @@ mod tests {
             std::env::remove_var("OLU_TEST_THINK_MS");
             std::env::remove_var("OLU_SILENT");
         }
+    }
+
+    #[test]
+    fn challenging_talk_announces_before_thinking() {
+        let _guard = ENV_LOCK.lock().unwrap_or_else(|err| err.into_inner());
+        unsafe {
+            std::env::set_var("OLU_TEST_REPLY", "Start by reproducing the race.");
+            std::env::set_var("OLU_SILENT", "1");
+        }
+        let notice = crate::paths::runtime_dir().join("think-notice");
+        let _ = std::fs::remove_file(&notice);
+        let session = Session::new(crate::theme::Theme::load());
+        let reply = session.hear("Write a program that finds a race condition.");
+        assert_eq!(reply, "Start by reproducing the race.");
+        let said = std::fs::read_to_string(&notice).unwrap_or_default();
+        assert_eq!(
+            said,
+            "I'm going to need to think about that, give me a moment."
+        );
+        unsafe {
+            std::env::remove_var("OLU_TEST_REPLY");
+            std::env::remove_var("OLU_SILENT");
+        }
+    }
+
+    #[test]
+    fn mic_level_and_unplugged_state_are_visible() {
+        let session = Session::new(crate::theme::Theme::load());
+        assert!(session.view().mic_missing);
+        session.set_mic_live(true);
+        session.set_mic_level(0.42);
+        let live = session.view();
+        assert!(live.mic_live);
+        assert!(!live.mic_missing);
+        assert!((live.mic_level - 0.42).abs() < 0.01);
+        session.set_mic_live(false);
+        let gone = session.view();
+        assert!(!gone.mic_live);
+        assert!(gone.mic_missing);
+        assert_eq!(gone.mic_level, 0.0);
     }
 }
