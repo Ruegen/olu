@@ -25,7 +25,7 @@ pub struct View {
 pub struct Session {
     pub view: View,
     history: Vec<(String, String)>,
-    player: Player,
+    pub player: Player,
     #[allow(dead_code)]
     voice: Option<VoiceEngine>,
     last_failure: Option<String>,
@@ -70,28 +70,42 @@ impl Session {
     pub fn greet(&mut self) {
         let line = format!("Hello. {} is ready.", crate::name::NAME);
         self.view.text = line.clone();
-        let Some(engine) = self.voice.as_ref() else {
-            self.view.voice_down = true;
-            self.view.text = "Voice is down.\nCheck the speakers, then say try again.".into();
-            return;
+        self.speak_answer(&line);
+        if !self.view.voice_down {
+            let backend = std::fs::read_to_string(crate::paths::runtime_dir().join("last-voice"))
+                .unwrap_or_default();
+            let _ = std::fs::write(crate::paths::runtime_dir().join("greeted"), backend.trim());
+            self.view.text.clear();
+        }
+    }
+
+    fn speak_answer(&mut self, line: &str) {
+        let spoken = match self.voice.as_ref() {
+            Some(engine) => engine
+                .speak(line)
+                .map(|samples| (samples, engine.backend.clone())),
+            None => crate::tts::speak_reply(line),
         };
-        let backend = engine.backend.clone();
-        match engine.speak(&line) {
-            Ok(samples) => {
+        let spoken = match spoken {
+            Ok(ready) => Ok(ready),
+            Err(_) => crate::tts::speak_reply(line),
+        };
+        match spoken {
+            Ok((samples, backend)) => {
                 self.view.voice_down = false;
                 let _ = std::fs::write(crate::paths::runtime_dir().join("last-voice"), &backend);
-                let _ = std::fs::write(crate::paths::runtime_dir().join("greeted"), &backend);
-                if self.player.play(&samples, 24_000).is_err() {
+                if let Err(err) = self.player.play(&samples, 24_000) {
+                    self.note_failure(&err.to_string());
                     self.view.voice_down = true;
+                    self.view.text = "Voice is down.\nCheck the speakers, then say try again.".into();
                 }
             }
-            Err(_) => {
+            Err(err) => {
+                self.note_failure(&err.to_string());
                 self.view.voice_down = true;
                 self.view.text = "Voice is down.\nCheck the speakers, then say try again.".into();
-                return;
             }
         }
-        self.view.text.clear();
     }
 
     pub fn hear(&mut self, text: &str) -> String {
@@ -187,22 +201,11 @@ impl Session {
                 self.history.push(("Person".into(), line.to_string()));
                 self.history.push((NAME.into(), answer.clone()));
                 self.view.mode = "idle".into();
+                self.view.text = answer.clone();
                 if let Some(reaction) = mood::mood_for_reply(&answer) {
                     self.view.reaction = reaction.into();
                 }
-                match crate::tts::speak_reply(&answer) {
-                    Ok((samples, backend)) => {
-                        self.view.voice_down = false;
-                        let _ = std::fs::write(
-                            crate::paths::runtime_dir().join("last-voice"),
-                            backend,
-                        );
-                        if let Err(err) = self.player.play(&samples, 24_000) {
-                            self.note_failure(&err.to_string());
-                        }
-                    }
-                    Err(err) => self.note_failure(&err.to_string()),
-                }
+                self.speak_answer(&answer);
                 answer
             }
             Err(err) => {

@@ -31,6 +31,9 @@ Window {
     property string accentColor: "#d6b779"
     property string foregroundColor: "#ddd6bf"
     property string fieldColor: "#131918"
+    property string lineText: ""
+    property string talkMode: "idle"
+    property bool bouncing: false
 
     function readEndpoint() {
         const xhr = new XMLHttpRequest();
@@ -65,6 +68,9 @@ Window {
             root.accentColor = root.state.accent || "#d6b779";
             root.foregroundColor = root.state.foreground || "#ddd6bf";
             root.fieldColor = root.state.background || "#131918";
+            root.lineText = root.state.text || "";
+            root.talkMode = root.state.mode || "idle";
+            root.bouncing = root.state.bouncing === true;
             if (root.state.reaction) omi.react(root.state.reaction);
             const open = root.state.password === true;
             root.passwordVisible = open;
@@ -90,25 +96,25 @@ Window {
         id: omi
         width: 280
         height: 280
-        x: state.bouncing ? bounce.x : (root.width - width) / 2 + (state.text ? -220 : 0)
-        y: state.bouncing ? bounce.y : (root.height - height) / 2
-        color: state.accent || "#d6b779"
-        mode: state.mode || "idle"
+        x: root.bouncing ? bounce.x : (root.width - width) / 2 + (root.lineText ? -220 : 0)
+        y: root.bouncing ? bounce.y : (root.height - height) / 2
+        color: root.accentColor
+        mode: root.talkMode
         Behavior on anchors.horizontalCenterOffset {
             NumberAnimation { duration: 180; easing.type: Easing.OutCubic }
         }
     }
 
     Text {
-        visible: state.text !== undefined && state.text.length > 0
+        visible: root.lineText.length > 0
         anchors.verticalCenter: parent.verticalCenter
         anchors.left: omi.right
         anchors.leftMargin: 28
         width: Math.min(420, root.width * 0.36)
         wrapMode: Text.WordWrap
-        color: state.foreground || "#ddd6bf"
+        color: root.foregroundColor
         font.pixelSize: 28
-        text: state.text || ""
+        text: root.lineText
     }
 
     QtObject {
@@ -121,7 +127,7 @@ Window {
 
     Timer {
         interval: 16
-        running: state.bouncing
+        running: root.bouncing
         repeat: true
         onTriggered: {
             bounce.x += bounce.dx;
