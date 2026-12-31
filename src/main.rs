@@ -280,16 +280,15 @@ fn listen(session: Shared, hear_tx: mpsc::Sender<HearJob>) {
                 active = Some(next);
             }
         }
-        known = sources;
+        known = sources.clone();
+        // The corner icon means the external mic is unplugged. An onboard input does not count.
+        session.set_mic_live(mic::external_present(&sources));
         let Some(device) = active.clone() else {
-            session.set_mic_live(false);
             thread::sleep(Duration::from_secs(1));
             continue;
         };
         let _ = std::fs::write(paths::runtime_dir().join("mic"), &device);
-        session.set_mic_live(true);
         if let Err(_err) = listen_once(&session, &recognizer, &device, &speaking, &hear_tx) {
-            session.set_mic_live(false);
             thread::sleep(Duration::from_millis(400));
         }
     }
@@ -303,16 +302,15 @@ fn listen_once(
     hear_tx: &mpsc::Sender<HearJob>,
 ) -> anyhow::Result<()> {
     let mut child = mic::start(device)?;
-    session.set_mic_live(true);
     let mut asr = tinyasr::Session::new(&recognizer.models, &["en"], Default::default());
     let mut was_speaking = false;
     let mut checked_sources = Instant::now();
     loop {
         if checked_sources.elapsed() >= Duration::from_secs(2) {
             let sources = mic::capture_sources().unwrap_or_default();
+            session.set_mic_live(mic::external_present(&sources));
             if mic::preferred(&sources, &[]).as_deref() != Some(device) {
                 let _ = child.kill();
-                session.set_mic_live(false);
                 return Ok(());
             }
             checked_sources = Instant::now();

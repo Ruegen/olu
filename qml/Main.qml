@@ -218,57 +218,26 @@ Window {
 
     Item {
         id: micBadge
-        visible: root.micLive || root.micMissing
-        opacity: root.micMissing ? 0.35 : 1
+        visible: root.micMissing
         anchors.top: parent.top
         anchors.right: parent.right
         anchors.margins: 28
-        width: 92
+        width: 44
         height: 44
         Accessible.role: Accessible.Graphic
-        Accessible.name: root.micMissing ? "Microphone unplugged" : "Microphone in use"
-
-        Item {
-            id: micWaves
-            visible: root.micLive
-            anchors.left: parent.left
-            anchors.verticalCenter: parent.verticalCenter
-            width: 40
-            height: 28
-
-            Repeater {
-                model: 4
-                Rectangle {
-                    required property int index
-                    width: 4
-                    height: 6 + root.micLevel * (10 + index * 4)
-                    color: root.accentColor
-                    anchors.bottom: parent.bottom
-                    x: index * 9
-                    Behavior on height {
-                        NumberAnimation { duration: 80; easing.type: Easing.OutCubic }
-                    }
-                }
-            }
-        }
+        Accessible.name: "Microphone unplugged"
 
         Rectangle {
-            anchors.right: parent.right
-            anchors.verticalCenter: parent.verticalCenter
-            width: 44
-            height: 44
+            anchors.fill: parent
             color: "transparent"
             border.width: 2
             border.color: root.accentColor
-            opacity: micPulse.level
         }
 
         Rectangle {
             width: 10
             height: 16
-            radius: 0
-            anchors.horizontalCenter: parent.right
-            anchors.horizontalCenterOffset: -22
+            anchors.horizontalCenter: parent.horizontalCenter
             anchors.top: parent.top
             anchors.topMargin: 8
             color: root.accentColor
@@ -277,8 +246,7 @@ Window {
         Rectangle {
             width: 16
             height: 2
-            anchors.horizontalCenter: parent.right
-            anchors.horizontalCenterOffset: -22
+            anchors.horizontalCenter: parent.horizontalCenter
             anchors.bottom: parent.bottom
             anchors.bottomMargin: 10
             color: root.accentColor
@@ -287,48 +255,18 @@ Window {
         Rectangle {
             width: 2
             height: 8
-            anchors.horizontalCenter: parent.right
-            anchors.horizontalCenterOffset: -22
+            anchors.horizontalCenter: parent.horizontalCenter
             anchors.bottom: parent.bottom
             anchors.bottomMargin: 10
             color: root.accentColor
         }
 
         Rectangle {
-            visible: root.micMissing
-            width: 28
+            width: 30
             height: 2
             color: root.foregroundColor
-            anchors.right: parent.right
-            anchors.rightMargin: 8
-            anchors.verticalCenter: parent.verticalCenter
+            anchors.centerIn: parent
             rotation: -45
-        }
-
-        QtObject {
-            id: micPulse
-            property real level: 1
-        }
-
-        SequentialAnimation {
-            running: root.micLive
-            loops: Animation.Infinite
-            NumberAnimation {
-                target: micPulse
-                property: "level"
-                from: 1
-                to: 0.35
-                duration: 700
-                easing.type: Easing.InOutQuad
-            }
-            NumberAnimation {
-                target: micPulse
-                property: "level"
-                from: 0.35
-                to: 1
-                duration: 700
-                easing.type: Easing.InOutQuad
-            }
         }
     }
 
