@@ -306,7 +306,7 @@ fn listen_once(
     let mut was_speaking = false;
     let mut checked_sources = Instant::now();
     loop {
-        if checked_sources.elapsed() >= Duration::from_secs(2) {
+        if checked_sources.elapsed() >= Duration::from_millis(500) {
             let sources = mic::capture_sources().unwrap_or_default();
             session.set_mic_live(mic::external_present(&sources));
             if mic::preferred(&sources, &[]).as_deref() != Some(device) {

@@ -5,28 +5,72 @@ use std::process::{Child, Command, Stdio};
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Source {
     pub name: String,
+    pub label: String,
 }
 
 pub fn capture_sources() -> Result<Vec<Source>> {
     let out = Command::new("pactl")
-        .args(["list", "short", "sources"])
+        .args(["list", "sources"])
         .output()
         .context("pactl sources")?;
     let text = String::from_utf8_lossy(&out.stdout);
     let mut sources = Vec::new();
+    let mut name = String::new();
+    let mut label = String::new();
     for line in text.lines() {
-        let name = line.split('\t').nth(1).unwrap_or("").trim();
-        if name.is_empty() || name.ends_with(".monitor") {
-            continue;
+        let trimmed = line.trim();
+        if trimmed.starts_with("Source #") {
+            push_source(&mut sources, &mut name, &mut label);
+        } else if let Some(value) = trimmed.strip_prefix("Name:") {
+            name = value.trim().to_string();
+        } else if let Some(value) = trimmed.strip_prefix("Description:") {
+            label = value.trim().to_string();
         }
-        sources.push(Source {
-            name: name.to_string(),
-        });
     }
+    push_source(&mut sources, &mut name, &mut label);
     Ok(sources)
 }
 
+fn push_source(sources: &mut Vec<Source>, name: &mut String, label: &mut String) {
+    if name.is_empty() || name.ends_with(".monitor") {
+        name.clear();
+        label.clear();
+        return;
+    }
+    let shown = if label.is_empty() {
+        name.clone()
+    } else {
+        label.clone()
+    };
+    sources.push(Source {
+        name: std::mem::take(name),
+        label: shown,
+    });
+    label.clear();
+}
+
+pub fn chosen_name() -> Option<String> {
+    let text = std::fs::read_to_string(crate::paths::runtime_dir().join("mic-choice")).ok()?;
+    let name = text.trim();
+    if name.is_empty() {
+        None
+    } else {
+        Some(name.to_string())
+    }
+}
+
+pub fn choose(name: &str) -> Result<()> {
+    std::fs::create_dir_all(crate::paths::runtime_dir())?;
+    std::fs::write(crate::paths::runtime_dir().join("mic-choice"), name)?;
+    Ok(())
+}
+
 pub fn preferred(sources: &[Source], previous: &[Source]) -> Option<String> {
+    if let Some(chosen) = chosen_name() {
+        if sources.iter().any(|source| source.name == chosen) {
+            return Some(chosen);
+        }
+    }
     if let Ok(forced) = std::env::var("OLU_MIC_SOURCE") {
         if sources.iter().any(|s| s.name == forced) {
             return Some(forced);

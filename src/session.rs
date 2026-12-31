@@ -24,6 +24,7 @@ pub struct View {
     pub panel: String,
     pub accent: String,
     pub foreground: String,
+    pub font: String,
 }
 
 struct Inner {
@@ -31,6 +32,7 @@ struct Inner {
     history: Vec<(String, String)>,
     last_failure: Option<String>,
     previous_workspace: Option<i64>,
+    mic_pick: bool,
 }
 
 pub struct Session {
@@ -67,10 +69,12 @@ impl Session {
                     panel: theme.panel,
                     accent: theme.accent,
                     foreground: theme.foreground,
+                    font: theme.font,
                 },
                 history: Vec::new(),
                 last_failure: None,
                 previous_workspace: crate::workspace::active_workspace().ok(),
+                mic_pick: false,
             }),
             player: Player::new(),
             voice: Mutex::new(voice),
@@ -85,6 +89,12 @@ impl Session {
         view.mic_live = self.mic_live.load(Ordering::SeqCst);
         view.mic_missing = self.mic_missing.load(Ordering::SeqCst);
         view.mic_level = self.mic_level.load(Ordering::SeqCst) as f32 / 1000.0;
+        let theme = crate::theme::Theme::load();
+        view.background = theme.background;
+        view.panel = theme.panel;
+        view.accent = theme.accent;
+        view.foreground = theme.foreground;
+        view.font = theme.font;
         view
     }
 
@@ -130,7 +140,7 @@ impl Session {
     }
 
     pub fn greet(&self) {
-        let line = format!("Hello. {} is ready.", crate::name::NAME);
+        let line = "Hi, I'm ready.".to_string();
         {
             let mut inner = self.inner.lock().expect("session");
             inner.view.mode = "idle".into();
@@ -250,13 +260,7 @@ impl Session {
                 inner.view.mode = "idle".into();
                 inner.view.text.clone()
             }
-            Intent::Settings => {
-                let browser = crate::defaults::browser();
-                let email = crate::defaults::email();
-                let mut inner = self.inner.lock().expect("session");
-                inner.view.text = format!("Heart\nMichael\n{browser}\n{email}");
-                "Would you like setting suggestions?".into()
-            }
+            Intent::Settings => self.offer_mics(),
             Intent::TakeNote => {
                 let mut inner = self.inner.lock().expect("session");
                 inner.view.mode = "listening".into();
@@ -297,6 +301,12 @@ impl Session {
                 self.talk(&format!("Summarize this for reading aloud, briefly: {query}"))
             }
             Intent::Talk(line) => {
+                if self.inner.lock().expect("session").mic_pick {
+                    return self.choose_mic(&line);
+                }
+                if wants_mic_change(&line) {
+                    return self.offer_mics();
+                }
                 let waiting = crate::paths::runtime_dir().join("note-wait");
                 let taking_note = {
                     let inner = self.inner.lock().expect("session");
@@ -313,6 +323,52 @@ impl Session {
                 self.talk(&line)
             }
         }
+    }
+
+    fn offer_mics(&self) -> String {
+        let sources = crate::mic::capture_sources().unwrap_or_default();
+        let names: Vec<String> = sources.iter().map(|source| source.label.clone()).collect();
+        let list = if names.is_empty() {
+            "No microphone.".into()
+        } else {
+            names.join("\n")
+        };
+        {
+            let mut inner = self.inner.lock().expect("session");
+            inner.mic_pick = !names.is_empty();
+            inner.view.mode = "idle".into();
+            inner.view.text = list.clone();
+        }
+        let spoken = if names.is_empty() {
+            "No microphone is plugged in.".to_string()
+        } else {
+            "Which microphone?".to_string()
+        };
+        self.speak_answer(&spoken);
+        self.inner.lock().expect("session").view.text = list;
+        spoken
+    }
+
+    fn choose_mic(&self, line: &str) -> String {
+        let sources = crate::mic::capture_sources().unwrap_or_default();
+        let wanted = line.trim().to_ascii_lowercase();
+        let found = sources.iter().find(|source| {
+            source.label.to_ascii_lowercase() == wanted
+                || source.label.to_ascii_lowercase().contains(&wanted)
+                || wanted.contains(&source.label.to_ascii_lowercase())
+        });
+        let Some(source) = found else {
+            return self.offer_mics();
+        };
+        let _ = crate::mic::choose(&source.name);
+        {
+            let mut inner = self.inner.lock().expect("session");
+            inner.mic_pick = false;
+            inner.view.text = source.label.clone();
+        }
+        let spoken = format!("Using {}.", source.label);
+        self.speak_answer(&spoken);
+        spoken
     }
 
     fn talk(&self, line: &str) -> String {
@@ -451,6 +507,14 @@ fn spoken_text(text: &str) -> String {
         .filter(|line| !is_process_line(line))
         .collect::<Vec<_>>()
         .join(" ")
+}
+
+fn wants_mic_change(line: &str) -> bool {
+    let lower = line.to_ascii_lowercase();
+    lower.contains("change the mic")
+        || lower.contains("change mic")
+        || lower.contains("mic input")
+        || lower.contains("microphone")
 }
 
 fn is_process_line(line: &str) -> bool {
