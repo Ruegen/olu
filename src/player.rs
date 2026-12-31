@@ -53,7 +53,7 @@ impl Player {
         // HDMI stays suspended until audio starts, and the first words were lost.
         // Wake the sink, then lead with a short silence so the greeting stays whole.
         wake_sink(&target);
-        let mut lead = vec![0.0f32; (rate as usize) * 8 / 10];
+        let mut lead = vec![0.0f32; (rate as usize) / 8];
         lead.extend_from_slice(samples);
         crate::tts::write_wav(&wav, &lead, rate)?;
         let _ = std::fs::write(crate::paths::runtime_dir().join("last-sink"), &target);
@@ -104,21 +104,9 @@ fn mark_reply_started() {
 }
 
 fn wake_sink(target: &str) {
+    // Unsuspend, but do not wait for RUNNING. The sink only reports RUNNING
+    // after playback has already started, and that wait delayed every reply.
     let _ = pactl(&["suspend-sink", target, "0"]);
-    for _ in 0..20 {
-        let Ok(sinks) = pactl(&["list", "short", "sinks"]) else {
-            break;
-        };
-        let running = sinks.lines().any(|line| {
-            let mut parts = line.split('\t');
-            let _ = parts.next();
-            parts.next() == Some(target) && line.contains("RUNNING")
-        });
-        if running {
-            break;
-        }
-        std::thread::sleep(Duration::from_millis(40));
-    }
 }
 
 fn desktop_sink() -> String {

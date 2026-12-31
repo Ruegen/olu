@@ -119,15 +119,22 @@ Window {
         }
     }
 
-    onLineTextChanged: {
-        if (root.lineText.length === 0) {
-            root.replyShown = false;
-            root.replyOpacity = 0;
+    property string shownLine: ""
+
+    onLineTextChanged: root.beginLineFade()
+
+    function beginLineFade() {
+        if (root.lineText === root.shownLine)
             return;
+        if (root.shownLine.length > 0) {
+            root.replyOpacity = 0;
+            lineSwap.restart();
+        } else {
+            root.shownLine = root.lineText;
+            root.replyOpacity = 0;
+            if (root.shownLine.length > 0)
+                fadeKick.restart();
         }
-        root.replyShown = true;
-        root.replyOpacity = 0;
-        fadeKick.restart();
     }
 
     Timer {
@@ -137,9 +144,19 @@ Window {
         onTriggered: root.replyOpacity = 1
     }
 
+    Timer {
+        id: lineSwap
+        interval: 140
+        repeat: false
+        onTriggered: {
+            root.shownLine = root.lineText;
+            root.replyOpacity = root.shownLine.length > 0 ? 1 : 0;
+        }
+    }
+
     Text {
         id: replyText
-        visible: opacity > 0
+        visible: root.shownLine.length > 0 || opacity > 0
         opacity: root.replyOpacity
         anchors.verticalCenter: parent.verticalCenter
         anchors.left: omi.right
@@ -149,9 +166,9 @@ Window {
         color: root.foregroundColor
         font.family: root.systemFont
         font.pixelSize: 28
-        text: root.lineText
+        text: root.shownLine
         Behavior on opacity {
-            NumberAnimation { duration: 420; easing.type: Easing.OutCubic }
+            NumberAnimation { duration: 160; easing.type: Easing.OutCubic }
         }
     }
 
