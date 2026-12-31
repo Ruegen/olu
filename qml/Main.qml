@@ -19,6 +19,7 @@ Window {
         voice_down: false,
         bouncing: false,
         password: false,
+        mic_live: false,
         background: "#131918",
         panel: "#202927",
         accent: "#d6b779",
@@ -34,6 +35,9 @@ Window {
     property string lineText: ""
     property string talkMode: "idle"
     property bool bouncing: false
+    property bool micLive: false
+    property bool replyShown: false
+    property real replyOpacity: 0
 
     function readEndpoint() {
         const xhr = new XMLHttpRequest();
@@ -71,6 +75,7 @@ Window {
             root.lineText = root.state.text || "";
             root.talkMode = root.state.mode || "idle";
             root.bouncing = root.state.bouncing === true;
+            root.micLive = root.state.mic_live === true;
             if (root.state.reaction) omi.react(root.state.reaction);
             const open = root.state.password === true;
             root.passwordVisible = open;
@@ -86,7 +91,7 @@ Window {
     }
 
     Timer {
-        interval: 120
+        interval: 40
         running: true
         repeat: true
         onTriggered: root.pull()
@@ -105,8 +110,28 @@ Window {
         }
     }
 
+    onLineTextChanged: {
+        if (root.lineText.length === 0) {
+            root.replyShown = false;
+            root.replyOpacity = 0;
+            return;
+        }
+        root.replyShown = true;
+        root.replyOpacity = 0;
+        fadeKick.restart();
+    }
+
+    Timer {
+        id: fadeKick
+        interval: 16
+        repeat: false
+        onTriggered: root.replyOpacity = 1
+    }
+
     Text {
-        visible: root.lineText.length > 0
+        id: replyText
+        visible: opacity > 0
+        opacity: root.replyOpacity
         anchors.verticalCenter: parent.verticalCenter
         anchors.left: omi.right
         anchors.leftMargin: 28
@@ -115,6 +140,83 @@ Window {
         color: root.foregroundColor
         font.pixelSize: 28
         text: root.lineText
+        Behavior on opacity {
+            NumberAnimation { duration: 420; easing.type: Easing.OutCubic }
+        }
+    }
+
+    Item {
+        id: micBadge
+        visible: root.micLive
+        anchors.top: parent.top
+        anchors.right: parent.right
+        anchors.margins: 28
+        width: 44
+        height: 44
+        Accessible.role: Accessible.Graphic
+        Accessible.name: "Microphone in use"
+
+        Rectangle {
+            anchors.fill: parent
+            color: "transparent"
+            border.width: 2
+            border.color: root.accentColor
+            opacity: micPulse.level
+        }
+
+        Rectangle {
+            width: 10
+            height: 16
+            radius: 0
+            anchors.horizontalCenter: parent.horizontalCenter
+            anchors.top: parent.top
+            anchors.topMargin: 8
+            color: root.accentColor
+        }
+
+        Rectangle {
+            width: 16
+            height: 2
+            anchors.horizontalCenter: parent.horizontalCenter
+            anchors.bottom: parent.bottom
+            anchors.bottomMargin: 10
+            color: root.accentColor
+        }
+
+        Rectangle {
+            width: 2
+            height: 8
+            anchors.horizontalCenter: parent.horizontalCenter
+            anchors.bottom: parent.bottom
+            anchors.bottomMargin: 10
+            color: root.accentColor
+        }
+
+        QtObject {
+            id: micPulse
+            property real level: 1
+        }
+
+        SequentialAnimation {
+            running: root.micLive
+            loops: Animation.Infinite
+            NumberAnimation {
+                target: micPulse
+                property: "level"
+                from: 1
+                to: 0.35
+                duration: 700
+                easing.type: Easing.InOutQuad
+            }
+            NumberAnimation {
+                target: micPulse
+                property: "level"
+                from: 0.35
+                to: 1
+                duration: 700
+                easing.type: Easing.InOutQuad
+            }
+        }
     }
 
     QtObject {

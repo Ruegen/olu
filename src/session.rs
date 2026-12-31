@@ -5,6 +5,7 @@ use crate::name::{HOTKEY, NAME};
 use crate::player::Player;
 use crate::tts::VoiceEngine;
 use serde::Serialize;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 #[derive(Debug, Clone, Serialize)]
@@ -16,20 +17,25 @@ pub struct View {
     pub voice_down: bool,
     pub bouncing: bool,
     pub password: bool,
+    pub mic_live: bool,
     pub background: String,
     pub panel: String,
     pub accent: String,
     pub foreground: String,
 }
 
-pub struct Session {
-    pub view: View,
+struct Inner {
+    view: View,
     history: Vec<(String, String)>,
-    pub player: Player,
-    #[allow(dead_code)]
-    voice: Option<VoiceEngine>,
     last_failure: Option<String>,
     previous_workspace: Option<i64>,
+}
+
+pub struct Session {
+    inner: Mutex<Inner>,
+    pub player: Player,
+    voice: Mutex<Option<VoiceEngine>>,
+    mic_live: AtomicBool,
 }
 
 impl Session {
@@ -37,54 +43,118 @@ impl Session {
         let voice = VoiceEngine::open().ok();
         let voice_down = false;
         Self {
-            view: View {
-                name: NAME.to_string(),
-                mode: "idle".into(),
-                text: if voice_down {
-                    "Voice is down.\nCheck the speakers, then say try again.".into()
-                } else {
-                    String::new()
+            inner: Mutex::new(Inner {
+                view: View {
+                    name: NAME.to_string(),
+                    mode: "idle".into(),
+                    text: if voice_down {
+                        "Voice is down.\nCheck the speakers, then say try again.".into()
+                    } else {
+                        String::new()
+                    },
+                    reaction: String::new(),
+                    voice_down,
+                    bouncing: false,
+                    password: false,
+                    mic_live: false,
+                    background: theme.background,
+                    panel: theme.panel,
+                    accent: theme.accent,
+                    foreground: theme.foreground,
                 },
-                reaction: String::new(),
-                voice_down,
-                bouncing: false,
-                password: false,
-                background: theme.background,
-                panel: theme.panel,
-                accent: theme.accent,
-                foreground: theme.foreground,
-            },
-            history: Vec::new(),
+                history: Vec::new(),
+                last_failure: None,
+                previous_workspace: crate::workspace::active_workspace().ok(),
+            }),
             player: Player::new(),
-            voice,
-            last_failure: None,
-            previous_workspace: crate::workspace::active_workspace().ok(),
+            voice: Mutex::new(voice),
+            mic_live: AtomicBool::new(false),
         }
     }
 
-    pub fn clear_password(&mut self) {
-        self.view.password = false;
-        self.view.mode = "idle".into();
+    pub fn view(&self) -> View {
+        let mut view = self.inner.lock().expect("session").view.clone();
+        view.mic_live = self.mic_live.load(Ordering::SeqCst);
+        view
     }
 
-    pub fn greet(&mut self) {
+    pub fn password_open(&self) -> bool {
+        self.inner.lock().expect("session").view.password
+    }
+
+    pub fn set_mic_live(&self, live: bool) {
+        self.mic_live.store(live, Ordering::SeqCst);
+        self.inner.lock().expect("session").view.mic_live = live;
+    }
+
+    pub fn idle_tick(&self, silent_for: u64, quiet: u64) -> u64 {
+        let mut inner = self.inner.lock().expect("session");
+        if inner.view.mode != "idle" || !inner.view.text.is_empty() {
+            if inner.view.bouncing {
+                inner.view.bouncing = false;
+            }
+            return 0;
+        }
+        let silent_for = silent_for + 1;
+        if silent_for >= quiet {
+            inner.view.bouncing = true;
+        }
+        silent_for
+    }
+
+    pub fn clear_password(&self) {
+        let mut inner = self.inner.lock().expect("session");
+        inner.view.password = false;
+        inner.view.mode = "idle".into();
+    }
+
+    pub fn greet(&self) {
         let line = format!("Hello. {} is ready.", crate::name::NAME);
-        self.view.text = line.clone();
+        {
+            let mut inner = self.inner.lock().expect("session");
+            inner.view.mode = "idle".into();
+            inner.view.text.clear();
+        }
         self.speak_answer(&line);
-        if !self.view.voice_down {
+        let voice_down = self.inner.lock().expect("session").view.voice_down;
+        if !voice_down {
             let backend = std::fs::read_to_string(crate::paths::runtime_dir().join("last-voice"))
                 .unwrap_or_default();
             let _ = std::fs::write(crate::paths::runtime_dir().join("greeted"), backend.trim());
-            self.view.text.clear();
+            let mut inner = self.inner.lock().expect("session");
+            inner.view.text.clear();
+            inner.view.mode = "idle".into();
         }
     }
 
-    fn speak_answer(&mut self, line: &str) {
-        let spoken = match self.voice.as_ref() {
-            Some(engine) => engine
-                .speak(line)
-                .map(|samples| (samples, engine.backend.clone())),
-            None => crate::tts::speak_reply(line),
+    fn speak_lines(&self, answer: &str) {
+        let lines = spoken_lines(answer);
+        if lines.is_empty() {
+            self.speak_answer(answer);
+            return;
+        }
+        for index in 0..lines.len() {
+            let line = current_spoken_line(answer, index);
+            self.speak_answer(&line);
+            if self.player_stopped() {
+                break;
+            }
+        }
+    }
+
+    fn player_stopped(&self) -> bool {
+        self.player.stop_flag().load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    fn speak_answer(&self, line: &str) {
+        let spoken = {
+            let voice = self.voice.lock().expect("voice");
+            match voice.as_ref() {
+                Some(engine) => engine
+                    .speak(line)
+                    .map(|samples| (samples, engine.backend.clone())),
+                None => crate::tts::speak_reply(line),
+            }
         };
         let spoken = match spoken {
             Ok(ready) => Ok(ready),
@@ -92,38 +162,53 @@ impl Session {
         };
         match spoken {
             Ok((samples, backend)) => {
-                self.view.voice_down = false;
+                {
+                    let mut inner = self.inner.lock().expect("session");
+                    inner.view.voice_down = false;
+                    inner.view.mode = "idle".into();
+                    inner.view.text = line.to_string();
+                }
                 let _ = std::fs::write(crate::paths::runtime_dir().join("last-voice"), &backend);
-                if let Err(err) = self.player.play(&samples, 24_000) {
+                let played = self.player.play_with_progress(&samples, 24_000, |_progress| {});
+                if let Err(err) = played {
                     self.note_failure(&err.to_string());
-                    self.view.voice_down = true;
-                    self.view.text = "Voice is down.\nCheck the speakers, then say try again.".into();
+                    let mut inner = self.inner.lock().expect("session");
+                    inner.view.voice_down = true;
+                    inner.view.mode = "idle".into();
+                    inner.view.text = "Voice is down.\nCheck the speakers, then say try again.".into();
+                } else {
+                    let mut inner = self.inner.lock().expect("session");
+                    inner.view.text = line.to_string();
                 }
             }
             Err(err) => {
                 self.note_failure(&err.to_string());
-                self.view.voice_down = true;
-                self.view.text = "Voice is down.\nCheck the speakers, then say try again.".into();
+                let mut inner = self.inner.lock().expect("session");
+                inner.view.voice_down = true;
+                inner.view.mode = "idle".into();
+                inner.view.text = "Voice is down.\nCheck the speakers, then say try again.".into();
             }
         }
     }
 
-    pub fn hear(&mut self, text: &str) -> String {
+    pub fn hear(&self, text: &str) -> String {
         match intent::parse(text) {
             Intent::Stop => {
                 self.player.cut();
-                self.view.mode = "listening".into();
-                self.view.reaction.clear();
+                let mut inner = self.inner.lock().expect("session");
+                inner.view.mode = "listening".into();
+                inner.view.reaction.clear();
                 "stopped".into()
             }
             Intent::Clear => {
                 self.player.cut();
-                self.history.clear();
-                self.view.mode = "idle".into();
-                self.view.reaction.clear();
-                self.view.bouncing = false;
-                self.view.password = false;
-                self.view.text = if self.view.voice_down {
+                let mut inner = self.inner.lock().expect("session");
+                inner.history.clear();
+                inner.view.mode = "idle".into();
+                inner.view.reaction.clear();
+                inner.view.bouncing = false;
+                inner.view.password = false;
+                inner.view.text = if inner.view.voice_down {
                     "Voice is down.\nCheck the speakers, then say try again.".into()
                 } else {
                     String::new()
@@ -132,60 +217,76 @@ impl Session {
             }
             Intent::Close => {
                 self.player.cut();
-                if let Some(prev) = self.previous_workspace {
+                let previous = self.inner.lock().expect("session").previous_workspace;
+                if let Some(prev) = previous {
                     let _ = crate::workspace::focus(prev);
                 }
                 "closed".into()
             }
             Intent::Hotkeys => {
-                self.view.text = format!("{NAME}\n{HOTKEY}\nLast desktop  Super+0");
-                self.view.mode = "idle".into();
-                self.view.text.clone()
+                let mut inner = self.inner.lock().expect("session");
+                inner.view.text = format!("{NAME}\n{HOTKEY}\nLast desktop  Super+0");
+                inner.view.mode = "idle".into();
+                inner.view.text.clone()
             }
             Intent::Settings => {
                 let browser = crate::defaults::browser();
                 let email = crate::defaults::email();
-                self.view.text = format!("Heart\nMichael\n{browser}\n{email}");
+                let mut inner = self.inner.lock().expect("session");
+                inner.view.text = format!("Heart\nMichael\n{browser}\n{email}");
                 "Would you like setting suggestions?".into()
             }
             Intent::TakeNote => {
-                self.view.mode = "listening".into();
-                self.view.text = "Note".into();
+                let mut inner = self.inner.lock().expect("session");
+                inner.view.mode = "listening".into();
+                inner.view.text = "Note".into();
                 let _ = std::fs::create_dir_all(crate::paths::runtime_dir());
                 let _ = std::fs::write(crate::paths::runtime_dir().join("note-wait"), "1");
                 "note".into()
             }
             Intent::SeeNotes(query) => {
-                self.view.mode = "working".into();
                 let hits = crate::notes::closest(&query).unwrap_or_default();
-                self.view.text = if hits.is_empty() {
+                let mut inner = self.inner.lock().expect("session");
+                inner.view.mode = "working".into();
+                inner.view.text = if hits.is_empty() {
                     "No notes.".into()
                 } else {
                     hits.join("\n")
                 };
-                self.view.text.clone()
+                inner.view.text.clone()
             }
             Intent::Email => self.email(),
             Intent::Password => {
-                self.view.password = true;
-                self.view.mode = "sudo".into();
+                let mut inner = self.inner.lock().expect("session");
+                inner.view.password = true;
+                inner.view.mode = "sudo".into();
                 "password".into()
             }
             Intent::Code => {
-                self.view.mode = "working".into();
-                self.view.text = "Working.".into();
+                {
+                    let mut inner = self.inner.lock().expect("session");
+                    inner.view.mode = "working".into();
+                    inner.view.text = "Working.".into();
+                }
                 let reply = self.talk("Say only: I'm done.");
-                self.view.text.clear();
+                self.inner.lock().expect("session").view.text.clear();
                 reply
             }
-            Intent::Browse(query) => self.talk(&format!("Summarize this for reading aloud, briefly: {query}")),
+            Intent::Browse(query) => {
+                self.talk(&format!("Summarize this for reading aloud, briefly: {query}"))
+            }
             Intent::Talk(line) => {
                 let waiting = crate::paths::runtime_dir().join("note-wait");
-                if self.view.text == "Note" || waiting.exists() {
+                let taking_note = {
+                    let inner = self.inner.lock().expect("session");
+                    inner.view.text == "Note" || waiting.exists()
+                };
+                if taking_note {
                     let _ = std::fs::remove_file(&waiting);
                     let _ = crate::notes::save(&line);
-                    self.view.text = line.clone();
-                    self.view.mode = "idle".into();
+                    let mut inner = self.inner.lock().expect("session");
+                    inner.view.text = line.clone();
+                    inner.view.mode = "idle".into();
                     return "saved".into();
                 }
                 self.talk(&line)
@@ -193,35 +294,55 @@ impl Session {
         }
     }
 
-    fn talk(&mut self, line: &str) -> String {
-        self.view.mode = "thinking".into();
-        self.view.text.clear();
-        match grok::reply(&self.history, line) {
+    fn talk(&self, line: &str) -> String {
+        let history = {
+            let mut inner = self.inner.lock().expect("session");
+            inner.view.mode = "thinking".into();
+            inner.view.text.clear();
+            inner.view.reaction.clear();
+            inner.history.clone()
+        };
+        match grok::reply(&history, line) {
             Ok(answer) => {
-                self.history.push(("Person".into(), line.to_string()));
-                self.history.push((NAME.into(), answer.clone()));
-                self.view.mode = "idle".into();
-                self.view.text = answer.clone();
-                if let Some(reaction) = mood::mood_for_reply(&answer) {
-                    self.view.reaction = reaction.into();
+                let answer = spoken_text(&answer);
+                {
+                    let mut inner = self.inner.lock().expect("session");
+                    inner.history.push(("Person".into(), line.to_string()));
+                    inner.history.push((NAME.into(), answer.clone()));
+                    inner.view.mode = "idle".into();
+                    inner.view.text.clear();
+                    if let Some(reaction) = mood::mood_for_reply(&answer) {
+                        inner.view.reaction = reaction.into();
+                    }
                 }
-                self.speak_answer(&answer);
+                self.speak_lines(&answer);
+                let mut inner = self.inner.lock().expect("session");
+                inner.view.mode = "idle".into();
                 answer
             }
             Err(err) => {
-                self.view.mode = "confused".into();
-                self.note_failure(&err.to_string());
-                err.to_string()
+                let message = err.to_string();
+                {
+                    let mut inner = self.inner.lock().expect("session");
+                    inner.view.mode = "confused".into();
+                    inner.view.text = message.clone();
+                }
+                self.note_failure(&message);
+                message
             }
         }
     }
 
-    fn email(&mut self) -> String {
-        self.view.mode = "working".into();
+    fn email(&self) -> String {
+        {
+            let mut inner = self.inner.lock().expect("session");
+            inner.view.mode = "working".into();
+        }
         let cli = "/home/ruegen/.local/share/omamail/bin/omamail";
         if !std::path::Path::new(cli).exists() {
-            self.view.text = "Would you like to choose an email client?".into();
-            return self.view.text.clone();
+            let mut inner = self.inner.lock().expect("session");
+            inner.view.text = "Would you like to choose an email client?".into();
+            return inner.view.text.clone();
         }
         let out = std::process::Command::new(cli)
             .args(["list", "--json"])
@@ -229,29 +350,157 @@ impl Session {
         match out {
             Ok(out) if out.status.success() => {
                 let text = String::from_utf8_lossy(&out.stdout);
-                self.view.text = text.chars().take(280).collect();
+                {
+                    let mut inner = self.inner.lock().expect("session");
+                    inner.view.text = text.chars().take(280).collect();
+                }
                 let spoken = "Here is the mail.";
-                let _ = crate::tts::speak_reply(spoken);
-                self.view.mode = "idle".into();
+                self.speak_answer(spoken);
+                self.inner.lock().expect("session").view.mode = "idle".into();
                 spoken.into()
             }
             _ => {
-                self.view.text = "Would you like to choose an email client?".into();
-                self.view.text.clone()
+                let mut inner = self.inner.lock().expect("session");
+                inner.view.text = "Would you like to choose an email client?".into();
+                inner.view.text.clone()
             }
         }
     }
 
-    fn note_failure(&mut self, key: &str) {
-        if self.last_failure.as_deref() == Some(key) {
+    fn note_failure(&self, key: &str) {
+        let mut inner = self.inner.lock().expect("session");
+        if inner.last_failure.as_deref() == Some(key) {
             return;
         }
-        self.last_failure = Some(key.to_string());
-        if key == "voice" || self.voice.is_none() {
-            self.view.voice_down = true;
-            self.view.text = "Voice is down.\nCheck the speakers, then say try again.".into();
+        inner.last_failure = Some(key.to_string());
+        let voice_missing = self.voice.lock().expect("voice").is_none();
+        if key == "voice" || voice_missing {
+            inner.view.voice_down = true;
+            inner.view.text = "Voice is down.\nCheck the speakers, then say try again.".into();
         }
     }
 }
 
-pub type Shared = Arc<Mutex<Session>>;
+pub fn spoken_lines(text: &str) -> Vec<String> {
+    let cleaned = spoken_text(text);
+    let mut lines = Vec::new();
+    let mut current = String::new();
+    for ch in cleaned.chars() {
+        current.push(ch);
+        if matches!(ch, '.' | '!' | '?') {
+            let line = current.trim().to_string();
+            if !line.is_empty() {
+                lines.push(line);
+            }
+            current.clear();
+        }
+    }
+    let tail = current.trim();
+    if !tail.is_empty() {
+        lines.push(tail.to_string());
+    }
+    lines
+}
+
+pub fn current_spoken_line(text: &str, line_index: usize) -> String {
+    spoken_lines(text)
+        .get(line_index)
+        .cloned()
+        .unwrap_or_default()
+}
+
+fn spoken_text(text: &str) -> String {
+    text.lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .filter(|line| !is_process_line(line))
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn is_process_line(line: &str) -> bool {
+    let lower = line.to_ascii_lowercase();
+    lower.starts_with("i'll check")
+        || lower.starts_with("i will check")
+        || lower.starts_with("the person asked")
+        || lower.starts_with("let me ")
+}
+
+pub type Shared = Arc<Session>;
+
+#[cfg(test)]
+mod tests {
+    use super::{current_spoken_line, spoken_lines, Session};
+    use std::sync::{Arc, Mutex};
+    use std::thread;
+    use std::time::{Duration, Instant};
+
+    static ENV_LOCK: Mutex<()> = Mutex::new(());
+
+    #[test]
+    fn only_the_current_spoken_line_is_shown() {
+        let reply = "Yes, I can hear you. What do you need?";
+        let lines = spoken_lines(reply);
+        assert_eq!(lines, vec!["Yes, I can hear you.", "What do you need?"]);
+        assert_eq!(current_spoken_line(reply, 0), "Yes, I can hear you.");
+        assert_ne!(current_spoken_line(reply, 0), reply);
+        assert_eq!(current_spoken_line(reply, 1), "What do you need?");
+    }
+
+    #[test]
+    fn fixture_speech_is_heard_and_answered() {
+        let _guard = ENV_LOCK.lock().unwrap_or_else(|err| err.into_inner());
+        unsafe {
+            std::env::set_var("OLU_SILENT", "1");
+            std::env::remove_var("OLU_TEST_REPLY");
+        }
+        let asr = crate::asr::Recognizer::load().expect("asr");
+        let heard = asr
+            .transcribe_wav(&crate::paths::repo_root().join("fixtures/hello-heart.wav"))
+            .expect("transcript");
+        assert!(!heard.trim().is_empty(), "fixture speech was not heard");
+        let session = Session::new(crate::theme::Theme::load());
+        let reply = session.hear(&heard);
+        assert!(!reply.trim().is_empty(), "heard speech produced no reply");
+        let lines = spoken_lines(&reply);
+        assert!(!lines.is_empty());
+        assert_eq!(session.view().text, lines.last().cloned().unwrap_or_default());
+        if lines.len() > 1 {
+            assert_ne!(session.view().text, reply, "screen showed the whole reply");
+        }
+        unsafe {
+            std::env::remove_var("OLU_SILENT");
+        }
+    }
+
+    #[test]
+    fn heard_speech_produces_a_reply_without_stalling_thinking() {
+        let _guard = ENV_LOCK.lock().unwrap_or_else(|err| err.into_inner());
+        unsafe {
+            std::env::set_var("OLU_TEST_REPLY", "Yes, I can hear you. What do you need?");
+            std::env::set_var("OLU_TEST_THINK_MS", "400");
+            std::env::set_var("OLU_SILENT", "1");
+        }
+        let session = Arc::new(Session::new(crate::theme::Theme::load()));
+        let worker = session.clone();
+        let handle = thread::spawn(move || worker.hear("Can you hear me?"));
+        thread::sleep(Duration::from_millis(40));
+        let started = Instant::now();
+        let view = session.view();
+        let waited = started.elapsed();
+        assert!(
+            waited < Duration::from_millis(150),
+            "thinking stalled the view for {waited:?}"
+        );
+        assert_eq!(view.mode, "thinking");
+        let reply = handle.join().expect("hear thread");
+        assert_eq!(reply, "Yes, I can hear you. What do you need?");
+        let shown = session.view().text;
+        assert_eq!(shown, "What do you need?");
+        unsafe {
+            std::env::remove_var("OLU_TEST_REPLY");
+            std::env::remove_var("OLU_TEST_THINK_MS");
+            std::env::remove_var("OLU_SILENT");
+        }
+    }
+}
