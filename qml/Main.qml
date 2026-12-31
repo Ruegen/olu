@@ -222,6 +222,33 @@ Window {
     }
 
     Item {
+        id: micSignal
+        visible: root.micLive
+        anchors.top: parent.top
+        anchors.right: parent.right
+        anchors.margins: 28
+        width: 40
+        height: 28
+        Accessible.role: Accessible.Graphic
+        Accessible.name: "Microphone signal"
+
+        Repeater {
+            model: 4
+            Rectangle {
+                required property int index
+                width: 4
+                height: 6 + root.micLevel * (10 + index * 4)
+                color: root.accentColor
+                anchors.bottom: parent.bottom
+                x: index * 9
+                Behavior on height {
+                    NumberAnimation { duration: 80; easing.type: Easing.OutCubic }
+                }
+            }
+        }
+    }
+
+    Item {
         id: micBadge
         visible: root.micMissing
         anchors.top: parent.top
