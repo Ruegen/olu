@@ -185,9 +185,14 @@ pub fn find_runtime() -> Result<PathBuf> {
         }
     }
     let preferred = paths::data_dir()
-        .join("runtime/onnxruntime-linux-x64-rocm-1.22.2/lib/libonnxruntime.so");
+        .join("runtime/ort-gfx1031/onnxruntime/capi/libonnxruntime.so");
     if preferred.exists() {
         return Ok(preferred);
+    }
+    let older = paths::data_dir()
+        .join("runtime/onnxruntime-linux-x64-rocm-1.22.2/lib/libonnxruntime.so");
+    if older.exists() {
+        return Ok(older);
     }
     let root = paths::data_dir().join("runtime");
     find_lib(&root).or_else(|_| {

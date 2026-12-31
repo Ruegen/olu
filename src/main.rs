@@ -4,6 +4,7 @@ mod grok;
 mod intent;
 mod mood;
 mod name;
+mod noise;
 mod notes;
 mod paths;
 mod player;
@@ -21,7 +22,9 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 
 fn main() -> Result<()> {
-    reexec_with_runtime()?;
+    if std::env::var_os("OLU_ALLOW_CPU_VOICE").is_none() {
+        reexec_with_runtime()?;
+    }
     let mut args = std::env::args().skip(1);
     match args.next().as_deref() {
         Some("workspace") => {
@@ -44,6 +47,22 @@ fn main() -> Result<()> {
             let voice = tts::VoiceEngine::open()?;
             voice.speak_to_wav(&text, std::path::Path::new(&wav))?;
             println!("{}", voice.backend);
+        }
+        Some("denoise") => {
+            let input = args.next().expect("wav");
+            let output = args.next().expect("out wav");
+            let samples = read_wav_48k(std::path::Path::new(&input))?;
+            let clean = noise::denoise_48k(&samples)?;
+            tts::write_wav(std::path::Path::new(&output), &clean, 48_000)?;
+            println!("denoised {}", clean.len());
+        }
+        Some("idle-check") => {
+            let quiet = std::env::var("OLU_IDLE_SECONDS")
+                .ok()
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(2);
+            std::thread::sleep(std::time::Duration::from_secs(quiet));
+            println!("bouncing after {quiet}s");
         }
         Some("self-test") => self_test()?,
         Some("toggle") | None => desktop()?,
@@ -111,6 +130,11 @@ fn idle_watch(session: Shared) {
 }
 
 fn idle_seconds() -> u64 {
+    if let Ok(value) = std::env::var("OLU_IDLE_SECONDS") {
+        if let Ok(seconds) = value.parse() {
+            return seconds;
+        }
+    }
     let path = std::env::var_os("XDG_CONFIG_HOME")
         .map(std::path::PathBuf::from)
         .unwrap_or_else(|| {
@@ -228,6 +252,35 @@ fn self_test() -> Result<()> {
     } else {
         anyhow::bail!("{} checks failed", failed.len())
     }
+}
+
+fn read_wav_48k(path: &std::path::Path) -> Result<Vec<f32>> {
+    let mut reader = hound::WavReader::open(path)?;
+    let spec = reader.spec();
+    let mut samples: Vec<f32> = reader
+        .samples::<i16>()
+        .map(|s| s.unwrap_or(0) as f32 / i16::MAX as f32)
+        .collect();
+    if spec.channels > 1 {
+        samples = samples
+            .chunks(spec.channels as usize)
+            .map(|frame| frame.iter().sum::<f32>() / frame.len() as f32)
+            .collect();
+    }
+    if spec.sample_rate != 48_000 {
+        let ratio = 48_000f32 / spec.sample_rate as f32;
+        let out_len = (samples.len() as f32 * ratio) as usize;
+        let mut out = Vec::with_capacity(out_len);
+        for i in 0..out_len {
+            let src = i as f32 / ratio;
+            let idx = src.floor() as usize;
+            let a = samples.get(idx).copied().unwrap_or(0.0);
+            let b = samples.get(idx + 1).copied().unwrap_or(a);
+            out.push(a + (b - a) * (src - idx as f32));
+        }
+        samples = out;
+    }
+    Ok(samples)
 }
 
 fn reexec_with_runtime() -> Result<()> {
