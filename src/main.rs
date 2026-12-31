@@ -14,13 +14,15 @@ mod theme;
 mod tts;
 mod workspace;
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 use session::{Session, Shared};
 use std::io::{Read, Write};
 use std::net::TcpListener;
 use std::process::{Command, Stdio};
-use std::sync::{Arc, Mutex};
+use std::sync::mpsc;
+use std::sync::Arc;
 use std::thread;
+use std::time::{Duration, Instant};
 
 fn main() -> Result<()> {
     if std::env::var_os("OLU_ALLOW_CPU_VOICE").is_none() {
@@ -33,7 +35,7 @@ fn main() -> Result<()> {
         }
         Some("say") => {
             let text = args.collect::<Vec<_>>().join(" ");
-            let mut session = Session::new(theme::Theme::load());
+            let session = Session::new(theme::Theme::load());
             println!("{}", session.hear(&text));
         }
         Some("hear-wav") => {
@@ -48,6 +50,26 @@ fn main() -> Result<()> {
             let voice = tts::VoiceEngine::open()?;
             voice.speak_to_wav(&text, std::path::Path::new(&wav))?;
             println!("{}", voice.backend);
+        }
+        Some("reply-delay") => {
+            let path = args.next().expect("wav path");
+            reply_delay(std::path::Path::new(&path))?;
+        }
+        Some("bench-speak") => {
+            let text = args.next().unwrap_or_else(|| "Yes, I can hear you.".into());
+            let voice = tts::VoiceEngine::open()?;
+            let load_note = voice.backend.clone();
+            let first = std::time::Instant::now();
+            let samples = voice.speak(&text)?;
+            let first_ms = first.elapsed().as_millis();
+            let second = std::time::Instant::now();
+            let again = voice.speak(&text)?;
+            let second_ms = second.elapsed().as_millis();
+            println!(
+                "backend {load_note} first_ms {first_ms} warm_ms {second_ms} samples {} {}",
+                samples.len(),
+                again.len()
+            );
         }
         Some("denoise") => {
             let input = args.next().expect("wav");
@@ -72,24 +94,104 @@ fn main() -> Result<()> {
     Ok(())
 }
 
+fn reply_delay(path: &std::path::Path) -> Result<()> {
+    grok::ensure_local();
+    let asr = asr::Recognizer::load()?;
+    let mut samples = asr::Recognizer::wav_samples(path)?;
+    samples.extend(std::iter::repeat(0.0).take(16_000));
+    let session = Session::new(theme::Theme::load());
+    let mut asr_session = tinyasr::Session::new(&asr.models, &["en"], Default::default());
+    let mut committed = None;
+    let mut commit_at = None;
+    for chunk in samples.chunks(1600) {
+        for event in asr_session.push(chunk) {
+            if let tinyasr::Event::Commit(words) = event {
+                let text = words
+                    .into_iter()
+                    .map(|word| word.text)
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                if !text.trim().is_empty() {
+                    committed = Some(text);
+                    commit_at = Some(std::time::Instant::now());
+                    break;
+                }
+            }
+        }
+        if commit_at.is_some() {
+            break;
+        }
+    }
+    if commit_at.is_none() {
+        for event in asr_session.finish() {
+            if let tinyasr::Event::Commit(words) = event {
+                let text = words
+                    .into_iter()
+                    .map(|word| word.text)
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                if !text.trim().is_empty() {
+                    committed = Some(text);
+                    commit_at = Some(std::time::Instant::now());
+                }
+            }
+        }
+    }
+    let heard = committed.context("speech was not committed")?;
+    let commit_at = commit_at.context("speech was not committed")?;
+    let _ = std::fs::remove_file(paths::runtime_dir().join("reply-started"));
+    let session = std::sync::Arc::new(session);
+    let worker = session.clone();
+    let heard_for_reply = heard.clone();
+    let handle = std::thread::spawn(move || worker.hear(&heard_for_reply));
+    let mut shown = String::new();
+    let mut audio_at = None;
+    while audio_at.is_none() && !handle.is_finished() {
+        if paths::runtime_dir().join("reply-started").exists() {
+            shown = session.view().text;
+            if !shown.is_empty() {
+                audio_at = Some(std::time::Instant::now());
+                break;
+            }
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let reply = handle.join().unwrap_or_else(|_| String::new());
+    let audio_at = audio_at.context("reply audio did not start")?;
+    if shown.is_empty() {
+        shown = session.view().text;
+    }
+    println!(
+        "heard: {heard}\nreply: {reply}\nshown: {shown}\ndelay_ms: {}",
+        audio_at.duration_since(commit_at).as_millis()
+    );
+    Ok(())
+}
+
 fn desktop() -> Result<()> {
     let talk = std::env::var("OLU_WORKSPACE")
         .ok()
         .and_then(|value| value.parse().ok())
         .unwrap_or(workspace::last_workspace()?);
     workspace::focus(talk)?;
-    let session: Shared = Arc::new(Mutex::new(Session::new(theme::Theme::load())));
+    grok::ensure_local();
+    let session: Shared = Arc::new(Session::new(theme::Theme::load()));
     let listener = TcpListener::bind("127.0.0.1:0")?;
     let port = listener.local_addr()?.port();
     let runtime = paths::runtime_dir();
     std::fs::create_dir_all(&runtime)?;
     std::fs::write(runtime.join("endpoint"), format!("http://127.0.0.1:{port}"))?;
+    let (hear_tx, hear_rx) = mpsc::channel::<HearJob>();
+    let reply_session = session.clone();
+    thread::spawn(move || reply_loop(reply_session, hear_rx));
     let server_session = session.clone();
-    thread::spawn(move || serve(listener, server_session));
+    let server_tx = hear_tx.clone();
+    thread::spawn(move || serve(listener, server_session, server_tx));
     let idle_session = session.clone();
     thread::spawn(move || idle_watch(idle_session));
     let mic_session = session.clone();
-    thread::spawn(move || listen(mic_session));
+    let mic_tx = hear_tx.clone();
+    thread::spawn(move || listen(mic_session, mic_tx));
     let _inhibit = Command::new("systemd-inhibit")
         .args([
             "--what=idle",
@@ -104,10 +206,10 @@ fn desktop() -> Result<()> {
         .stderr(Stdio::null())
         .spawn();
 
-    let greet_session = session.clone();
+    let greet_tx = hear_tx;
     thread::spawn(move || {
-        thread::sleep(std::time::Duration::from_millis(700));
-        greet_session.lock().expect("session").greet();
+        thread::sleep(Duration::from_millis(700));
+        let _ = greet_tx.send(HearJob::Greet);
     });
 
     let root = paths::repo_root();
@@ -121,15 +223,41 @@ fn desktop() -> Result<()> {
     Ok(())
 }
 
-fn listen(session: Shared) {
+enum HearJob {
+    Greet,
+    Text {
+        text: String,
+        reply: Option<mpsc::Sender<String>>,
+    },
+    Password,
+}
+
+fn reply_loop(session: Shared, jobs: mpsc::Receiver<HearJob>) {
+    for job in jobs {
+        match job {
+            HearJob::Greet => session.greet(),
+            HearJob::Password => session.clear_password(),
+            HearJob::Text { text, reply } => {
+                if session.password_open() {
+                    if let Some(reply) = reply {
+                        let _ = reply.send(String::new());
+                    }
+                    continue;
+                }
+                let answer = session.hear(&text);
+                if let Some(reply) = reply {
+                    let _ = reply.send(answer);
+                }
+            }
+        }
+    }
+}
+
+fn listen(session: Shared, hear_tx: mpsc::Sender<HearJob>) {
     let Ok(recognizer) = asr::Recognizer::load() else {
         return;
     };
-    let speaking = session
-        .lock()
-        .expect("session")
-        .player
-        .speaking_flag();
+    let speaking = session.player.speaking_flag();
     let mut known = mic::capture_sources().unwrap_or_default();
     let mut active = mic::preferred(&known, &[]);
     loop {
@@ -141,12 +269,15 @@ fn listen(session: Shared) {
         }
         known = sources;
         let Some(device) = active.clone() else {
-            thread::sleep(std::time::Duration::from_secs(1));
+            session.set_mic_live(false);
+            thread::sleep(Duration::from_secs(1));
             continue;
         };
         let _ = std::fs::write(paths::runtime_dir().join("mic"), &device);
-        if let Err(_err) = listen_once(&session, &recognizer, &device, &speaking) {
-            thread::sleep(std::time::Duration::from_millis(400));
+        session.set_mic_live(true);
+        if let Err(_err) = listen_once(&session, &recognizer, &device, &speaking, &hear_tx) {
+            session.set_mic_live(false);
+            thread::sleep(Duration::from_millis(400));
         }
     }
 }
@@ -156,15 +287,22 @@ fn listen_once(
     recognizer: &asr::Recognizer,
     device: &str,
     speaking: &std::sync::Arc<std::sync::atomic::AtomicBool>,
+    hear_tx: &mpsc::Sender<HearJob>,
 ) -> anyhow::Result<()> {
     let mut child = mic::start(device)?;
+    session.set_mic_live(true);
     let mut asr = tinyasr::Session::new(&recognizer.models, &["en"], Default::default());
     let mut was_speaking = false;
+    let mut checked_sources = Instant::now();
     loop {
-        let sources = mic::capture_sources().unwrap_or_default();
-        if mic::preferred(&sources, &[]).as_deref() != Some(device) {
-            let _ = child.kill();
-            return Ok(());
+        if checked_sources.elapsed() >= Duration::from_secs(2) {
+            let sources = mic::capture_sources().unwrap_or_default();
+            if mic::preferred(&sources, &[]).as_deref() != Some(device) {
+                let _ = child.kill();
+                session.set_mic_live(false);
+                return Ok(());
+            }
+            checked_sources = Instant::now();
         }
         let chunk = mic::read_chunk(&mut child, 1600)?;
         if speaking.load(std::sync::atomic::Ordering::SeqCst) {
@@ -190,11 +328,13 @@ fn listen_once(
                     continue;
                 }
                 let _ = std::fs::write(paths::runtime_dir().join("heard"), text.trim());
-                let mut guard = session.lock().expect("session");
-                if guard.view.password {
+                if session.password_open() {
                     continue;
                 }
-                guard.hear(text.trim());
+                let _ = hear_tx.send(HearJob::Text {
+                    text: text.trim().to_string(),
+                    reply: None,
+                });
             }
         }
     }
@@ -204,19 +344,8 @@ fn idle_watch(session: Shared) {
     let quiet = idle_seconds();
     let mut silent_for = 0u64;
     loop {
-        thread::sleep(std::time::Duration::from_secs(1));
-        silent_for += 1;
-        let mut guard = session.lock().expect("session");
-        if guard.view.mode != "idle" || !guard.view.text.is_empty() {
-            silent_for = 0;
-            if guard.view.bouncing {
-                guard.view.bouncing = false;
-            }
-            continue;
-        }
-        if silent_for >= quiet {
-            guard.view.bouncing = true;
-        }
+        thread::sleep(Duration::from_secs(1));
+        silent_for = session.idle_tick(silent_for, quiet);
     }
 }
 
@@ -241,32 +370,53 @@ fn idle_seconds() -> u64 {
     json["idle"]["screensaver"].as_u64().unwrap_or(150)
 }
 
-fn serve(listener: TcpListener, session: Shared) {
+fn serve(listener: TcpListener, session: Shared, hear_tx: mpsc::Sender<HearJob>) {
     for stream in listener.incoming().flatten() {
-        let mut stream = stream;
-        let mut buf = [0u8; 8192];
-        let Ok(n) = stream.read(&mut buf) else { continue };
-        let req = String::from_utf8_lossy(&buf[..n]);
-        let (status, body) = if req.starts_with("GET /state") {
-            let view = session.lock().expect("session").view.clone();
-            ("200 OK", serde_json::to_string(&view).unwrap_or_else(|_| "{}".into()))
-        } else if req.starts_with("POST /hear") {
-            let text = req.split("\r\n\r\n").nth(1).unwrap_or("").trim().to_string();
-            let reply = session.lock().expect("session").hear(&text);
-            ("200 OK", reply)
-        } else if req.starts_with("POST /password") {
-            // The password is accepted and then dropped. It is not stored or spoken.
-            session.lock().expect("session").clear_password();
-            ("200 OK", "ok".into())
-        } else {
-            ("404 Not Found", "no".into())
-        };
-        let response = format!(
-            "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-            body.len()
-        );
-        let _ = stream.write_all(response.as_bytes());
+        let session = session.clone();
+        let hear_tx = hear_tx.clone();
+        thread::spawn(move || handle_http(stream, session, hear_tx));
     }
+}
+
+fn handle_http(
+    mut stream: std::net::TcpStream,
+    session: Shared,
+    hear_tx: mpsc::Sender<HearJob>,
+) {
+    let mut buf = [0u8; 8192];
+    let Ok(n) = stream.read(&mut buf) else { return };
+    let req = String::from_utf8_lossy(&buf[..n]);
+    let (status, body) = if req.starts_with("GET /state") {
+        let view = session.view();
+        (
+            "200 OK",
+            serde_json::to_string(&view).unwrap_or_else(|_| "{}".into()),
+        )
+    } else if req.starts_with("POST /hear") {
+        let text = req.split("\r\n\r\n").nth(1).unwrap_or("").trim().to_string();
+        let (reply_tx, reply_rx) = mpsc::channel();
+        let sent = hear_tx.send(HearJob::Text {
+            text,
+            reply: Some(reply_tx),
+        });
+        let reply = if sent.is_ok() {
+            reply_rx.recv().unwrap_or_default()
+        } else {
+            String::new()
+        };
+        ("200 OK", reply)
+    } else if req.starts_with("POST /password") {
+        // The password is accepted and then dropped. It is not stored or spoken.
+        let _ = hear_tx.send(HearJob::Password);
+        ("200 OK", "ok".into())
+    } else {
+        ("404 Not Found", "no".into())
+    };
+    let response = format!(
+        "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    );
+    let _ = stream.write_all(response.as_bytes());
 }
 
 fn self_test() -> Result<()> {

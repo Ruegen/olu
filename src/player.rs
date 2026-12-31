@@ -1,7 +1,7 @@
 use anyhow::Result;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 pub struct Player {
     stop: Arc<AtomicBool>,
@@ -28,23 +28,46 @@ impl Player {
         self.stop.store(true, Ordering::SeqCst);
     }
 
-    pub fn play(&self, samples: &[f32], rate: u32) -> Result<()> {
+    pub fn play_with_progress(
+        &self,
+        samples: &[f32],
+        rate: u32,
+        mut on_progress: impl FnMut(f32),
+    ) -> Result<()> {
         self.stop.store(false, Ordering::SeqCst);
         self.speaking.store(true, Ordering::SeqCst);
-        let played = self.play_on_speakers(samples, rate);
+        let played = self.play_on_speakers(samples, rate, &mut on_progress);
         self.speaking.store(false, Ordering::SeqCst);
         played
     }
 
-    fn play_on_speakers(&self, samples: &[f32], rate: u32) -> Result<()> {
+    fn play_on_speakers(
+        &self,
+        samples: &[f32],
+        rate: u32,
+        on_progress: &mut impl FnMut(f32),
+    ) -> Result<()> {
         let target = desktop_sink();
         let wav = crate::paths::runtime_dir().join("reply-play.wav");
         std::fs::create_dir_all(crate::paths::runtime_dir())?;
         crate::tts::write_wav(&wav, samples, rate)?;
         let _ = std::fs::write(crate::paths::runtime_dir().join("last-sink"), &target);
+        let duration = if rate == 0 {
+            0.0
+        } else {
+            samples.len() as f32 / rate as f32
+        };
+        if std::env::var_os("OLU_SILENT").is_some() {
+            let _ = std::fs::write(crate::paths::runtime_dir().join("reply-started"), "1");
+            on_progress(1.0);
+            return Ok(());
+        }
         let mut child = std::process::Command::new("pw-play")
             .args(["--target", &target, &wav.display().to_string()])
             .spawn()?;
+        let _ = std::fs::write(crate::paths::runtime_dir().join("reply-started"), "1");
+        let started = Instant::now();
+        on_progress(0.0);
         loop {
             if self.stop.load(Ordering::SeqCst) {
                 let _ = child.kill();
@@ -54,8 +77,15 @@ impl Player {
             if child.try_wait()?.is_some() {
                 break;
             }
+            let progress = if duration <= 0.0 {
+                1.0
+            } else {
+                (started.elapsed().as_secs_f32() / duration).min(1.0)
+            };
+            on_progress(progress);
             std::thread::sleep(Duration::from_millis(40));
         }
+        on_progress(1.0);
         Ok(())
     }
 }

@@ -28,6 +28,10 @@ impl Recognizer {
         self.transcribe_samples(&samples)
     }
 
+    pub fn wav_samples(path: &Path) -> Result<Vec<f32>> {
+        read_wav_16k(path)
+    }
+
     pub fn transcribe_samples(&self, samples: &[f32]) -> Result<String> {
         let mut session = tinyasr::Session::new(&self.models, &["en"], Default::default());
         let mut words = Vec::new();
