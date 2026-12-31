@@ -254,7 +254,7 @@ Window {
             Rectangle {
                 required property int index
                 width: 4
-                height: 6 + root.micLevel * (10 + index * 4)
+                height: 4 + root.micLevel * (20 + index * 6)
                 color: root.accentColor
                 anchors.bottom: parent.bottom
                 x: index * 9
