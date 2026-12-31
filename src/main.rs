@@ -125,6 +125,11 @@ fn listen(session: Shared) {
     let Ok(recognizer) = asr::Recognizer::load() else {
         return;
     };
+    let speaking = session
+        .lock()
+        .expect("session")
+        .player
+        .speaking_flag();
     let mut known = mic::capture_sources().unwrap_or_default();
     let mut active = mic::preferred(&known, &[]);
     loop {
@@ -140,15 +145,21 @@ fn listen(session: Shared) {
             continue;
         };
         let _ = std::fs::write(paths::runtime_dir().join("mic"), &device);
-        if let Err(_err) = listen_once(&session, &recognizer, &device) {
+        if let Err(_err) = listen_once(&session, &recognizer, &device, &speaking) {
             thread::sleep(std::time::Duration::from_millis(400));
         }
     }
 }
 
-fn listen_once(session: &Shared, recognizer: &asr::Recognizer, device: &str) -> anyhow::Result<()> {
+fn listen_once(
+    session: &Shared,
+    recognizer: &asr::Recognizer,
+    device: &str,
+    speaking: &std::sync::Arc<std::sync::atomic::AtomicBool>,
+) -> anyhow::Result<()> {
     let mut child = mic::start(device)?;
     let mut asr = tinyasr::Session::new(&recognizer.models, &["en"], Default::default());
+    let mut was_speaking = false;
     loop {
         let sources = mic::capture_sources().unwrap_or_default();
         if mic::preferred(&sources, &[]).as_deref() != Some(device) {
@@ -156,6 +167,18 @@ fn listen_once(session: &Shared, recognizer: &asr::Recognizer, device: &str) -> 
             return Ok(());
         }
         let chunk = mic::read_chunk(&mut child, 1600)?;
+        if speaking.load(std::sync::atomic::Ordering::SeqCst) {
+            was_speaking = true;
+            continue;
+        }
+        if was_speaking {
+            // Drop the speaker tail still in the room after playback ends.
+            for _ in 0..8 {
+                let _ = mic::read_chunk(&mut child, 1600)?;
+            }
+            asr = tinyasr::Session::new(&recognizer.models, &["en"], Default::default());
+            was_speaking = false;
+        }
         for event in asr.push(&chunk) {
             if let tinyasr::Event::Commit(words) = event {
                 let text = words

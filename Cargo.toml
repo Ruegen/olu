@@ -9,7 +9,6 @@ publish = false
 [dependencies]
 anyhow = "1"
 hound = "3.5"
-rodio = { version = "0.21", default-features = false, features = ["playback", "wav"] }
 misaki-rs = { version = "0.12", default-features = false, features = ["silver"] }
 ort = { version = "=2.0.0-rc.10", default-features = false, features = ["std", "ndarray", "load-dynamic", "rocm"] }
 serde = { version = "1", features = ["derive"] }
