@@ -21,6 +21,8 @@ pub struct View {
     pub video_fullscreen: bool,
     pub video_command: String,
     pub video_command_seq: u64,
+    pub video_frame: String,
+    pub video_frame_seq: u64,
     pub place_x: f32,
     pub place_y: f32,
     pub place_width: f32,
@@ -80,6 +82,8 @@ impl Session {
                     video_fullscreen: false,
                     video_command: String::new(),
                     video_command_seq: 0,
+                    video_frame: String::new(),
+                    video_frame_seq: 0,
                     place_x: 0.0,
                     place_y: 0.0,
                     place_width: 0.0,
@@ -114,6 +118,9 @@ impl Session {
 
     pub fn view(&self) -> View {
         let mut view = self.inner.lock().expect("session").view.clone();
+        if !view.video_frame.is_empty() {
+            view.video_frame_seq = crate::youtube_view::frame_seq();
+        }
         if let Some((live, level)) = crate::mic::read_meter() {
             view.mic_live = live;
             view.mic_missing = !live;
@@ -188,8 +195,10 @@ impl Session {
             inner.view.scene.clear();
             inner.view.video.clear();
             inner.view.video_state.clear();
+            inner.view.video_frame.clear();
             inner.view.video_fullscreen = false;
         }
+        crate::youtube_view::stop();
         self.player.begin_talk();
         self.speak_answer(&line);
         self.player.end_talk();
@@ -289,6 +298,8 @@ impl Session {
                     inner.view.video_state = "stopped".into();
                     inner.view.video_fullscreen = false;
                     Self::note_video_command(&mut inner.view, "stop");
+                    inner.view.video_frame.clear();
+                    crate::youtube_view::stop();
                 }
                 "stopped".into()
             }
@@ -299,6 +310,7 @@ impl Session {
                 }
                 inner.view.video_state = "paused".into();
                 Self::note_video_command(&mut inner.view, "pause");
+                let _ = crate::youtube_view::command("pause");
                 "paused".into()
             }
             Intent::Resume => {
@@ -310,6 +322,7 @@ impl Session {
                 }
                 inner.view.video_state = "playing".into();
                 Self::note_video_command(&mut inner.view, "play");
+                let _ = crate::youtube_view::command("play");
                 "playing".into()
             }
             Intent::Skip => {
@@ -318,6 +331,7 @@ impl Session {
                     return "nothing is playing".into();
                 }
                 Self::note_video_command(&mut inner.view, "skip");
+                let _ = crate::youtube_view::command("skip");
                 "skipped".into()
             }
             Intent::Video(request) => self.play_video(&request),
@@ -347,8 +361,10 @@ impl Session {
                 inner.view.scene.clear();
                 inner.view.video.clear();
                 inner.view.video_state.clear();
+                inner.view.video_frame.clear();
                 inner.view.video_fullscreen = false;
                 Self::note_video_command(&mut inner.view, "stop");
+                crate::youtube_view::stop();
                 inner.view.text = if inner.view.voice_down {
                     "Voice is down.\nCheck the speakers, then say try again.".into()
                 } else {
@@ -511,12 +527,27 @@ impl Session {
         };
         match pulled {
             Ok(path) => {
+                let frame = if crate::video::wants_youtube(request) {
+                    match crate::youtube_view::show(&path) {
+                        Ok(()) => crate::youtube_view::frame_path(),
+                        Err(err) => {
+                            let message = err.to_string();
+                            let mut inner = self.inner.lock().expect("session");
+                            inner.view.mode = "confused".into();
+                            inner.view.text = message.clone();
+                            return message;
+                        }
+                    }
+                } else {
+                    String::new()
+                };
                 let mut inner = self.inner.lock().expect("session");
                 inner.view.mode = "listening".into();
                 inner.view.text.clear();
                 inner.view.articles.clear();
                 inner.view.scene.clear();
                 inner.view.video = path;
+                inner.view.video_frame = frame;
                 inner.view.video_state = "playing".into();
                 inner.view.video_muted = muted;
                 inner.view.video_fullscreen = request.to_ascii_lowercase().contains("full screen")
