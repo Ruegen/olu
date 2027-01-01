@@ -155,8 +155,12 @@ pub fn write_meter(live: bool, level: f32) {
     let _ = std::fs::create_dir_all(&runtime);
     let body = format!("{} {:.3}\n", if live { 1 } else { 0 }, level.clamp(0.0, 1.0));
     let tmp = runtime.join("mic-level.tmp");
-    if std::fs::write(&tmp, body).is_ok() {
+    if std::fs::write(&tmp, &body).is_ok() {
+        let previous = std::fs::read_to_string(runtime.join("mic-level")).unwrap_or_default();
         let _ = std::fs::rename(&tmp, runtime.join("mic-level"));
+        if previous != body {
+            crate::watch::bump_state();
+        }
     }
 }
 
@@ -213,6 +217,7 @@ pub fn read_pcm(stream: &mut UnixStream, frames: usize) -> Result<Vec<f32>> {
 
 /// Own process: one microphone capture, live bars, and PCM for recognition.
 pub fn meter_loop() -> Result<()> {
+    die_with_parent();
     let runtime = crate::paths::runtime_dir();
     std::fs::create_dir_all(&runtime)?;
     let sock = pcm_socket_path();
@@ -314,9 +319,29 @@ fn meter_once(
             checked = Instant::now();
         }
         // 30 ms frames keep the bars in time with speech, including while Olu is busy.
-        let samples = read_chunk(&mut child, 480)?;
+        let samples = match read_chunk(&mut child, 480) {
+            Ok(samples) => samples,
+            Err(err) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                if let Some(monitor) = monitor.as_mut() {
+                    let _ = monitor.kill();
+                    let _ = monitor.wait();
+                }
+                return Err(err);
+            }
+        };
         let played = match monitor.as_mut() {
-            Some(monitor_child) => read_chunk(monitor_child, 480).unwrap_or_else(|_| vec![0.0; 480]),
+            Some(monitor_child) => match read_chunk(monitor_child, 480) {
+                Ok(played) => played,
+                Err(err) => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    let _ = monitor_child.kill();
+                    let _ = monitor_child.wait();
+                    return Err(err);
+                }
+            },
             None => vec![0.0; 480],
         };
         mix.push_monitor(&played);
@@ -339,6 +364,17 @@ fn meter_once(
     }
 }
 
+fn die_with_parent() {
+    unsafe extern "C" {
+        fn prctl(option: i32, arg2: u64, arg3: u64, arg4: u64, arg5: u64) -> i32;
+    }
+    const PR_SET_PDEATHSIG: i32 = 1;
+    const SIGTERM: u64 = 15;
+    unsafe {
+        prctl(PR_SET_PDEATHSIG, SIGTERM, 0, 0, 0);
+    }
+}
+
 fn pack_pcm(samples: &[f32]) -> Vec<u8> {
     let mut bytes = Vec::with_capacity(samples.len() * 2);
     for sample in samples {
@@ -354,19 +390,7 @@ fn start_monitor() -> Result<Child> {
 }
 
 fn speaker_monitor() -> String {
-    let default = pactl_line(&["get-default-sink"]);
-    // The RODE jack is a headphone monitor. Desk speakers are the HDMI display.
-    let sink = if default.contains("usb-RODE") {
-        pactl_line(&["list", "short", "sinks"])
-            .lines()
-            .find_map(|line| {
-                let name = line.split('\t').nth(1)?.trim();
-                name.contains("hdmi").then(|| name.to_string())
-            })
-            .unwrap_or(default)
-    } else {
-        default
-    };
+    let sink = crate::player::playback_sink();
     if sink.ends_with(".monitor") {
         sink
     } else {
