@@ -15,6 +15,9 @@ pub struct View {
     pub text: String,
     pub articles: Vec<crate::browse::Article>,
     pub scene: Vec<crate::browse::SceneItem>,
+    pub video: String,
+    pub video_state: String,
+    pub video_muted: bool,
     pub place_x: f32,
     pub place_y: f32,
     pub place_width: f32,
@@ -66,6 +69,9 @@ impl Session {
                     },
                     articles: Vec::new(),
                     scene: Vec::new(),
+                    video: String::new(),
+                    video_state: String::new(),
+                    video_muted: false,
                     place_x: 0.0,
                     place_y: 0.0,
                     place_width: 0.0,
@@ -170,6 +176,8 @@ impl Session {
             inner.view.text.clear();
             inner.view.articles.clear();
             inner.view.scene.clear();
+            inner.view.video.clear();
+            inner.view.video_state.clear();
         }
         self.player.begin_talk();
         self.speak_answer(&line);
@@ -266,8 +274,29 @@ impl Session {
                 let mut inner = self.inner.lock().expect("session");
                 inner.view.mode = "listening".into();
                 inner.view.reaction.clear();
+                if !inner.view.video.is_empty() {
+                    inner.view.video_state = "stopped".into();
+                }
                 "stopped".into()
             }
+            Intent::Pause => {
+                let mut inner = self.inner.lock().expect("session");
+                if inner.view.video.is_empty() {
+                    return "nothing is playing".into();
+                }
+                inner.view.video_state = "paused".into();
+                "paused".into()
+            }
+            Intent::Resume => {
+                let mut inner = self.inner.lock().expect("session");
+                if inner.view.video.is_empty() {
+                    drop(inner);
+                    return self.play_video();
+                }
+                inner.view.video_state = "playing".into();
+                "playing".into()
+            }
+            Intent::Video => self.play_video(),
             Intent::Clear => {
                 self.player.cut();
                 let mut inner = self.inner.lock().expect("session");
@@ -280,6 +309,8 @@ impl Session {
                 inner.mic_pick = false;
                 inner.view.articles.clear();
                 inner.view.scene.clear();
+                inner.view.video.clear();
+                inner.view.video_state.clear();
                 inner.view.text = if inner.view.voice_down {
                     "Voice is down.\nCheck the speakers, then say try again.".into()
                 } else {
@@ -367,6 +398,35 @@ impl Session {
                     return "saved".into();
                 }
                 self.talk(&line)
+            }
+        }
+    }
+
+    fn play_video(&self) -> String {
+        {
+            let mut inner = self.inner.lock().expect("session");
+            inner.view.mode = "working".into();
+            inner.view.text = "Pulling the video.".into();
+        }
+        match crate::video::pull() {
+            Ok(path) => {
+                let mut inner = self.inner.lock().expect("session");
+                inner.view.mode = "listening".into();
+                inner.view.text.clear();
+                inner.view.articles.clear();
+                inner.view.scene.clear();
+                inner.view.video = path;
+                inner.view.video_state = "playing".into();
+                inner.view.video_muted = std::env::var_os("OLU_SILENT").is_some()
+                    || crate::paths::runtime_dir().join("silent").exists();
+                "playing".into()
+            }
+            Err(err) => {
+                let message = err.to_string();
+                let mut inner = self.inner.lock().expect("session");
+                inner.view.mode = "confused".into();
+                inner.view.text = message.clone();
+                message
             }
         }
     }

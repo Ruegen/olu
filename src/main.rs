@@ -16,6 +16,7 @@ mod player;
 mod session;
 mod theme;
 mod tts;
+mod video;
 mod workspace;
 
 use anyhow::{Context, Result};

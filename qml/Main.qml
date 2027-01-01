@@ -1,5 +1,6 @@
 import QtQuick
 import QtQuick.Window
+import QtMultimedia
 import "../examples/qml"
 
 Window {
@@ -49,6 +50,8 @@ Window {
     property string micFile: "file:///run/user/1000/olu/mic-level"
     property var articles: []
     property var scene: []
+    property string videoPath: ""
+    property string videoState: ""
     property bool articleMode: false
     // The play area is the open screen. Grok chooses each place inside it.
 
@@ -88,7 +91,9 @@ Window {
             root.fieldColor = root.state.background || "#131918";
             root.articles = root.state.articles || [];
             root.scene = root.state.scene || [];
-            root.articleMode = root.articles.length > 0 || root.scene.length > 0;
+            root.videoPath = root.state.video || "";
+            root.videoState = root.state.video_state || "";
+            root.articleMode = root.articles.length > 0 || root.scene.length > 0 || root.videoPath.length > 0;
             // Articles use their own cards. The spoken line stays empty while they are up.
             root.lineText = root.articleMode ? "" : (root.state.text || "");
             root.talkMode = root.state.mode || "listening";
@@ -250,6 +255,31 @@ Window {
         font.family: root.systemFont
         font.pixelSize: 28
         text: root.shownLine
+    }
+
+    Video {
+        id: clip
+        x: Math.round(root.width * 0.08)
+        y: Math.round(root.height * 0.16)
+        width: Math.round(root.width * 0.84)
+        height: Math.round(root.height * 0.62)
+        visible: root.videoPath.length > 0 && root.videoState !== "stopped"
+        source: root.videoPath ? ("file://" + root.videoPath) : ""
+        muted: root.state.video_muted === true
+        fillMode: VideoOutput.PreserveAspectFit
+        loops: MediaPlayer.Infinite
+        onVisibleChanged: if (visible && root.videoState === "playing") play()
+    }
+
+    onVideoStateChanged: {
+        if (!root.videoPath)
+            clip.stop();
+        else if (root.videoState === "playing")
+            clip.play();
+        else if (root.videoState === "paused")
+            clip.pause();
+        else if (root.videoState === "stopped")
+            clip.stop();
     }
 
     Repeater {
