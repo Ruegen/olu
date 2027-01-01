@@ -276,7 +276,6 @@ fn meter_once(
 ) -> Result<()> {
     let mut child = start(device)?;
     let mut checked = Instant::now();
-    let mut last_playback = Instant::now() - Duration::from_secs(5);
     loop {
         // Device checks stay off the 30 ms bar path so pactl cannot freeze the meter.
         if checked.elapsed() >= Duration::from_secs(2) {
@@ -290,12 +289,13 @@ fn meter_once(
         }
         // 30 ms frames keep the bars in time with speech, including while Olu is busy.
         let samples = read_chunk(&mut child, 480)?;
-        // Bars follow the user. Olu's own speakers must not drive them.
-        if playback_active() {
-            last_playback = Instant::now();
-        }
-        let gated = playback_active() || last_playback.elapsed() < Duration::from_millis(1600);
-        let level = if gated { 0.0 } else { chunk_level(&samples) };
+        // Listening and thinking show the live mic. While Olu is speaking, its own
+        // HISENSE playback must not drive the bars.
+        let level = if playback_active() {
+            0.0
+        } else {
+            chunk_level(&samples)
+        };
         write_meter(live, level);
         let mut bytes = Vec::with_capacity(samples.len() * 2);
         for sample in &samples {

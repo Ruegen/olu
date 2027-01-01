@@ -119,6 +119,11 @@ impl Session {
         inner.view.mic_missing = !live;
     }
 
+    pub fn set_mode(&self, mode: &str) {
+        let mut inner = self.inner.lock().expect("session");
+        inner.view.mode = mode.to_string();
+    }
+
     pub fn set_mic_level(&self, level: f32) {
         let scaled = (level.clamp(0.0, 1.0) * 1000.0).round() as u32;
         self.mic_level.store(scaled, Ordering::SeqCst);
@@ -161,8 +166,8 @@ impl Session {
                 .unwrap_or_default();
             let _ = std::fs::write(crate::paths::runtime_dir().join("greeted"), backend.trim());
             let mut inner = self.inner.lock().expect("session");
-            inner.view.text.clear();
-            inner.view.mode = "idle".into();
+            // Keep the greeting on screen until the next line arrives.
+            inner.view.mode = "listening".into();
         }
     }
 
@@ -192,7 +197,7 @@ impl Session {
         {
             let mut inner = self.inner.lock().expect("session");
             inner.view.voice_down = false;
-            inner.view.mode = "idle".into();
+            inner.view.mode = "speaking".into();
             inner.view.text = line.to_string();
         }
         let _ = std::fs::write(crate::paths::runtime_dir().join("last-spoken"), line);
@@ -214,7 +219,7 @@ impl Session {
                 {
                     let mut inner = self.inner.lock().expect("session");
                     inner.view.voice_down = false;
-                    inner.view.mode = "idle".into();
+                    inner.view.mode = "speaking".into();
                     inner.view.text = line.to_string();
                 }
                 let _ = std::fs::write(crate::paths::runtime_dir().join("last-voice"), &backend);
@@ -401,12 +406,8 @@ impl Session {
         }
         let history = {
             let mut inner = self.inner.lock().expect("session");
-            // Ordinary chat keeps the light idle bob. Deep thought uses thinking.
-            inner.view.mode = if grok::challenging(line) {
-                "thinking".into()
-            } else {
-                "idle".into()
-            };
+            // The turn is finished. Thinking eyes stay up until speech starts.
+            inner.view.mode = "thinking".into();
             inner.view.reaction.clear();
             inner.history.clone()
         };
@@ -417,14 +418,14 @@ impl Session {
                     let mut inner = self.inner.lock().expect("session");
                     inner.history.push(("Person".into(), line.to_string()));
                     inner.history.push((NAME.into(), answer.clone()));
-                    inner.view.mode = "idle".into();
+                    inner.view.mode = "thinking".into();
                     if let Some(reaction) = mood::mood_for_reply(&answer) {
                         inner.view.reaction = reaction.into();
                     }
                 }
                 self.speak_lines(&answer);
                 let mut inner = self.inner.lock().expect("session");
-                inner.view.mode = "idle".into();
+                inner.view.mode = "listening".into();
                 answer
             }
             Err(err) => {
@@ -613,7 +614,7 @@ mod tests {
             waited < Duration::from_millis(150),
             "thinking stalled the view for {waited:?}"
         );
-        assert_eq!(view.mode, "idle");
+        assert_eq!(view.mode, "thinking");
         let reply = handle.join().expect("hear thread");
         assert_eq!(reply, "Yes, I can hear you. What do you need?");
         let shown = session.view().text;
