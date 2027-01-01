@@ -238,7 +238,9 @@ mod tests {
         assert!(y >= crate::browse::PLAY_TOP);
         assert!(x + width <= crate::browse::PLAY_RIGHT);
         assert!(y + height <= crate::browse::PLAY_BOTTOM);
-        assert!(crate::browse::piece_is_clear(x, y, width, height));
+        let fitted = crate::browse::clamp_piece(x, y, width, height).expect("preferred photo fits with its shadow");
+        assert!(crate::browse::piece_is_clear(fitted.0, fitted.1, fitted.2, fitted.3));
+        assert!(fitted.2 > 0.65 && fitted.3 > 0.48, "shadow fit shrunk the preferred photo too far: {fitted:?}");
     }
 
     #[test]
@@ -246,7 +248,9 @@ mod tests {
         let (x, y, width, height) = cell_rect(0.0, 0.0, COLS, 6.0);
         assert!(width > 0.80, "wide picture was only {width} of the screen");
         assert!(height > 0.50, "tall picture was only {height} of the screen");
-        assert!(crate::browse::piece_is_clear(x, y, width, height));
+        let fitted = crate::browse::clamp_piece(x, y, width, height).expect("wide picture fits with its shadow");
+        assert!(crate::browse::piece_is_clear(fitted.0, fitted.1, fitted.2, fitted.3));
+        assert!(fitted.2 > 0.70 && fitted.3 > 0.48, "shadow fit shrunk the wide picture too far: {fitted:?}");
         assert_eq!(
             check_placement(
                 r#"{"items":[{"kind":"image","image":"/tmp/pic.jpg","col":0,"row":0,"col_span":12,"row_span":6}]}"#
