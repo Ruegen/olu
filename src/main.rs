@@ -13,6 +13,7 @@ mod notes;
 mod paths;
 mod photos;
 mod place;
+mod playback;
 mod player;
 mod session;
 mod theme;
@@ -342,7 +343,11 @@ fn listen_once(
     known: &[mic::Source],
 ) -> anyhow::Result<()> {
     let mut pcm = mic::connect_pcm()?;
+    let mut monitor = mic::connect_monitor().ok();
     let mut asr = tinyasr::Session::new(&recognizer.models, &["en"], Default::default());
+    let mut playback_asr = tinyasr::Session::new(&recognizer.models, &["en"], Default::default());
+    let mut playback_tail = playback::PlaybackTail::new();
+    let mut playback_turn = String::new();
     let mut was_speaking = false;
     let mut checked_sources = Instant::now();
     let mut turn = String::new();
@@ -361,6 +366,31 @@ fn listen_once(
             checked_sources = Instant::now();
         }
         let chunk = mic::read_pcm(&mut pcm, 1600)?;
+        let played = match monitor.as_mut() {
+            Some(stream) => mic::read_pcm(stream, 1600).unwrap_or_else(|_| vec![0.0; 1600]),
+            None => vec![0.0; 1600],
+        };
+        // Video playback stays on screen. Listening does not pause just because a clip is up.
+        let video_up = playback::video_playing();
+        if video_up {
+            playback_tail.push(&played, mic::chunk_level(&played) > 0.04);
+            for event in playback_asr.push(&played) {
+                if let tinyasr::Event::Commit(words) = event {
+                    let text = words
+                        .into_iter()
+                        .map(|word| word.text)
+                        .collect::<Vec<_>>()
+                        .join(" ");
+                    if !text.trim().is_empty() {
+                        if !playback_turn.is_empty() {
+                            playback_turn.push(' ');
+                        }
+                        playback_turn.push_str(text.trim());
+                        playback::note_playback_match(&playback_turn);
+                    }
+                }
+            }
+        }
         if speaking.load(std::sync::atomic::Ordering::SeqCst) || mic::playback_active() {
             was_speaking = true;
             continue;
@@ -370,8 +400,13 @@ fn listen_once(
             // The chunk already read is part of that tail and must not reach ASR.
             for _ in 0..12 {
                 let _ = mic::read_pcm(&mut pcm, 1600)?;
+                if let Some(stream) = monitor.as_mut() {
+                    let _ = mic::read_pcm(stream, 1600);
+                }
             }
             asr = tinyasr::Session::new(&recognizer.models, &["en"], Default::default());
+            playback_asr = tinyasr::Session::new(&recognizer.models, &["en"], Default::default());
+            playback_turn.clear();
             was_speaking = false;
             turn.clear();
             heard_voice = false;
@@ -418,6 +453,11 @@ fn listen_once(
             if heard_own_voice(&text) || session.password_open() {
                 continue;
             }
+            if video_up && command_from_playback(recognizer, &text, &playback_turn, &playback_tail) {
+                let _ = std::fs::write(paths::runtime_dir().join("heard-ignored"), &text);
+                session.set_mode("listening");
+                continue;
+            }
             let _ = std::fs::write(paths::runtime_dir().join("heard"), &text);
             // Thinking eyes are the visible sign that the turn was accepted.
             session.set_mode("thinking");
@@ -427,6 +467,27 @@ fn listen_once(
             });
         }
     }
+}
+
+fn command_from_playback(
+    recognizer: &asr::Recognizer,
+    heard: &str,
+    playback_turn: &str,
+    tail: &playback::PlaybackTail,
+) -> bool {
+    if playback::heard_from_playback(heard) || playback::texts_match(heard, playback_turn) {
+        return true;
+    }
+    if !tail.recent_voice() {
+        return false;
+    }
+    let played = recognizer
+        .transcribe_samples(&tail.samples())
+        .unwrap_or_default();
+    if !played.trim().is_empty() {
+        playback::note_playback_match(&played);
+    }
+    playback::texts_match(heard, &played)
 }
 
 fn heard_own_voice(heard: &str) -> bool {
