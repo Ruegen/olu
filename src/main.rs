@@ -551,6 +551,8 @@ fn listen_once(
     let mut heard_voice = false;
     let mut mix = playback::Mix::new();
     let mut stopped_for_voice = false;
+    let mut speech = asr::SpeechWatch::new();
+    let mut open_text = false;
     // After words are recognized, a shorter quiet ends the turn.
     // A pause inside the sentence still keeps it open while recognition continues.
     const END_SILENCE: Duration = Duration::from_millis(700);
@@ -626,6 +628,11 @@ fn listen_once(
                 session.set_mode("listening");
             }
         }
+        // The spinner follows the detector that starts decoding, not the words that come back later.
+        let speaking_speech = recognizer.speech_in(&mut speech, &chunk);
+        if speaking_speech {
+            session.set_recognizing(true);
+        }
         for event in asr.push(&chunk) {
             match event {
                 tinyasr::Event::Commit(words) => {
@@ -634,8 +641,8 @@ fn listen_once(
                         .map(|word| word.text)
                         .collect::<Vec<_>>()
                         .join(" ");
+                    open_text = false;
                     if !text.trim().is_empty() {
-                        session.set_recognizing(true);
                         crate::interaction::write("recognized-words", text.trim());
                         if !turn.is_empty() {
                             turn.push(' ');
@@ -654,8 +661,8 @@ fn listen_once(
                     }
                 }
                 tinyasr::Event::Partial { open, tail } => {
-                    if !open.is_empty() || !tail.is_empty() {
-                        session.set_recognizing(true);
+                    open_text = !open.is_empty() || !tail.is_empty();
+                    if open_text {
                         last_voice = Instant::now();
                         heard_voice = true;
                         let partial = open
@@ -677,12 +684,16 @@ fn listen_once(
                 _ => {}
             }
         }
+        // Still decoding while speech is present, or while words are not final yet.
+        session.set_recognizing(speaking_speech || open_text);
         // Wait until the speaker has actually stopped, then take the whole turn.
         if heard_voice && !turn.trim().is_empty() && last_voice.elapsed() >= END_SILENCE {
             let text = turn.trim().to_string();
             turn.clear();
             heard_voice = false;
             session.set_recognizing(false);
+            open_text = false;
+            speech.reset();
             asr = tinyasr::Session::new(&recognizer.models, &["en"], Default::default());
             if heard_own_voice(&text) || session.password_open() {
                 let reason = if session.password_open() {
