@@ -9,6 +9,7 @@ pub enum Intent {
     SeeNotes(String),
     Email,
     Browse(String),
+    Scene(String),
     Password,
     Code,
     Talk(String),
@@ -28,6 +29,7 @@ pub fn parse(text: &str) -> Intent {
         "email" | "read email" | "check email" => Intent::Email,
         "sudo" | "password" => Intent::Password,
         "code" | "coding" => Intent::Code,
+        other if wants_display(other) => Intent::Scene(text.trim().to_string()),
         other if other.starts_with("browse ") || crate::browse::wants_collection(other) => {
             Intent::Browse(text.trim().to_string())
         }
@@ -36,6 +38,19 @@ pub fn parse(text: &str) -> Intent {
         }
         _ => Intent::Talk(text.trim().to_string()),
     }
+}
+
+/// A request to put something on the playground. The subject is not limited.
+fn wants_display(text: &str) -> bool {
+    let lower = text.to_ascii_lowercase();
+    let words: Vec<&str> = lower.split_whitespace().collect();
+    let starts = words.first().copied().unwrap_or("");
+    matches!(starts, "show" | "display" | "draw" | "paint")
+        || lower.starts_with("put ")
+        || lower.contains(" on the screen")
+        || lower.contains(" on screen")
+        || lower.contains("weather")
+        || lower.contains("forecast")
 }
 
 fn normalize(text: &str) -> String {
@@ -57,10 +72,22 @@ mod tests {
         assert_eq!(parse(" clear "), Intent::Clear);
         assert_eq!(parse("close"), Intent::Close);
         assert!(matches!(parse("tell me a joke"), Intent::Talk(_)));
+        assert!(matches!(parse("how are you"), Intent::Talk(_)));
         assert_eq!(parse("change my settings"), Intent::Settings);
         assert!(matches!(
             parse("collect the news from news.com.au"),
             Intent::Browse(_)
         ));
+        assert!(matches!(parse("what's the weather"), Intent::Scene(_)));
+        assert!(matches!(
+            parse("show a diagram of statistics"),
+            Intent::Scene(_)
+        ));
+        assert!(matches!(parse("draw a map of the coast"), Intent::Scene(_)));
+        assert!(matches!(
+            parse("show the recipe steps"),
+            Intent::Scene(_)
+        ));
+        assert!(matches!(parse("tell me a joke"), Intent::Talk(_)));
     }
 }

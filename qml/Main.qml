@@ -48,13 +48,9 @@ Window {
     property string leavingLine: ""
     property string micFile: "file:///run/user/1000/olu/mic-level"
     property var articles: []
+    property var scene: []
     property bool articleMode: false
-    readonly property var articleSlots: [
-        { x: 0.06, y: 0.16 },
-        { x: 0.52, y: 0.16 },
-        { x: 0.06, y: 0.54 },
-        { x: 0.52, y: 0.54 }
-    ]
+    // The play area is the open screen. Grok chooses each place inside it.
 
     function readEndpoint() {
         const xhr = new XMLHttpRequest();
@@ -91,7 +87,8 @@ Window {
             root.systemFont = root.state.font || root.systemFont;
             root.fieldColor = root.state.background || "#131918";
             root.articles = root.state.articles || [];
-            root.articleMode = root.articles.length > 0;
+            root.scene = root.state.scene || [];
+            root.articleMode = root.articles.length > 0 || root.scene.length > 0;
             // Articles use their own cards. The spoken line stays empty while they are up.
             root.lineText = root.articleMode ? "" : (root.state.text || "");
             root.talkMode = root.state.mode || "listening";
@@ -231,10 +228,9 @@ Window {
         id: leavingText
         visible: root.leavingLine.length > 0 || opacity > 0
         opacity: 0
-        anchors.verticalCenter: parent.verticalCenter
-        anchors.left: omi.right
-        anchors.leftMargin: 28
-        width: Math.min(420, root.width * 0.36)
+        x: (root.state.place_width || 0) > 0 ? Math.round((root.state.place_x || 0) * root.width) : omi.x + omi.width + 28
+        y: (root.state.place_width || 0) > 0 ? Math.round((root.state.place_y || 0) * root.height) : (root.height - height) / 2
+        width: (root.state.place_width || 0) > 0 ? Math.round(root.state.place_width * root.width) : Math.min(420, root.width * 0.36)
         wrapMode: Text.WordWrap
         color: root.foregroundColor
         font.family: root.systemFont
@@ -246,10 +242,9 @@ Window {
         id: replyText
         visible: root.shownLine.length > 0 || opacity > 0
         opacity: 0
-        anchors.verticalCenter: parent.verticalCenter
-        anchors.left: omi.right
-        anchors.leftMargin: 28
-        width: Math.min(420, root.width * 0.36)
+        x: (root.state.place_width || 0) > 0 ? Math.round((root.state.place_x || 0) * root.width) : omi.x + omi.width + 28
+        y: (root.state.place_width || 0) > 0 ? Math.round((root.state.place_y || 0) * root.height) : (root.height - height) / 2
+        width: (root.state.place_width || 0) > 0 ? Math.round(root.state.place_width * root.width) : Math.min(420, root.width * 0.36)
         wrapMode: Text.WordWrap
         color: root.foregroundColor
         font.family: root.systemFont
@@ -263,15 +258,15 @@ Window {
             id: articleItem
             required property int index
             required property var modelData
-            readonly property var slot: root.articleSlots[index] || root.articleSlots[0]
             readonly property bool hasImage: !!(modelData.image)
-            readonly property int imageWidth: 210
-            readonly property int imageHeight: 150
-            readonly property int imageGap: 16
-            width: Math.min(520, root.width * 0.40)
+            readonly property bool imageRight: modelData.image_side === "right"
+            readonly property int imageWidth: 180
+            readonly property int imageHeight: 128
+            readonly property int imageGap: 14
+            width: Math.round((modelData.width || 0.30) * root.width)
             height: Math.max(hasImage ? imageHeight : 0, lineColumn.implicitHeight)
-            x: Math.round(slot.x * root.width)
-            y: Math.round(slot.y * root.height)
+            x: Math.round((modelData.x || 0) * root.width)
+            y: Math.round((modelData.y || 0) * root.height)
             opacity: root.articleMode ? 1 : 0
             Behavior on opacity { NumberAnimation { duration: 450; easing.type: Easing.Linear } }
 
@@ -286,7 +281,8 @@ Window {
                 visible: articleItem.hasImage
                 width: articleItem.imageWidth
                 height: articleItem.imageHeight
-                anchors.left: parent.left
+                anchors.left: articleItem.imageRight ? undefined : parent.left
+                anchors.right: articleItem.imageRight ? parent.right : undefined
                 anchors.top: parent.top
                 fillMode: Image.PreserveAspectCrop
                 source: articleItem.hasImage ? ("file://" + articleItem.modelData.image) : ""
@@ -301,7 +297,8 @@ Window {
                     Text {
                         required property var modelData
                         width: lineColumn.width
-                        leftPadding: modelData.beside ? (articleItem.imageWidth + articleItem.imageGap) : 0
+                        leftPadding: modelData.beside && !articleItem.imageRight ? (articleItem.imageWidth + articleItem.imageGap) : 0
+                        rightPadding: modelData.beside && articleItem.imageRight ? (articleItem.imageWidth + articleItem.imageGap) : 0
                         wrapMode: Text.NoWrap
                         color: root.foregroundColor
                         font.family: root.systemFont
@@ -334,6 +331,63 @@ Window {
                 if (line)
                     lines.push({ text: line, beside: articleItem.hasImage && y < articleItem.imageHeight });
                 return lines;
+            }
+        }
+    }
+
+    Repeater {
+        model: root.scene
+        delegate: Item {
+            required property var modelData
+            x: Math.round((modelData.x || 0) * root.width)
+            y: Math.round((modelData.y || 0) * root.height)
+            width: Math.round((modelData.width || 0.16) * root.width)
+            height: Math.round((modelData.height || 0.10) * root.height)
+            opacity: root.articleMode ? 1 : 0
+
+            readonly property bool hasShape: !!(modelData.shape)
+            readonly property bool lineShape: modelData.shape === "line"
+            Text {
+                visible: !!(modelData.text) && !hasShape
+                anchors.fill: parent
+                wrapMode: Text.WordWrap
+                color: root.foregroundColor
+                font.family: root.systemFont
+                font.pixelSize: 24
+                text: modelData.text || ""
+            }
+            Image {
+                visible: !!(modelData.image)
+                anchors.fill: parent
+                fillMode: Image.PreserveAspectFit
+                source: modelData.image ? ("file://" + modelData.image) : ""
+            }
+            Rectangle {
+                visible: hasShape && !lineShape
+                anchors.centerIn: parent
+                width: modelData.shape === "circle" ? Math.min(parent.width, parent.height) : parent.width
+                height: modelData.shape === "circle" ? Math.min(parent.width, parent.height) : parent.height
+                radius: modelData.shape === "circle" ? width / 2 : 0
+                color: root.accentColor
+                opacity: 0.35
+                border.width: 0
+            }
+            Rectangle {
+                visible: lineShape
+                anchors.verticalCenter: parent.verticalCenter
+                width: parent.width
+                height: 2
+                color: root.accentColor
+            }
+            transform: Translate {
+                id: drift
+                x: 0
+            }
+            SequentialAnimation {
+                running: modelData.motion === "drift"
+                loops: Animation.Infinite
+                NumberAnimation { target: drift; property: "x"; from: 0; to: 18; duration: 1600; easing.type: Easing.InOutQuad }
+                NumberAnimation { target: drift; property: "x"; from: 18; to: 0; duration: 1600; easing.type: Easing.InOutQuad }
             }
         }
     }

@@ -18,7 +18,32 @@ pub fn collect(request: &str) -> Result<String> {
 pub struct Article {
     pub text: String,
     pub image: String,
+    pub image_side: String,
+    pub x: f32,
+    pub y: f32,
+    pub width: f32,
 }
+
+/// One thing Grok chose to show in the play area. The kind is whatever Grok asks for.
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct SceneItem {
+    pub kind: String,
+    pub text: String,
+    pub image: String,
+    pub shape: String,
+    pub motion: String,
+    pub x: f32,
+    pub y: f32,
+    pub width: f32,
+    pub height: f32,
+}
+
+/// The play area is the open screen below the top marks. Placement inside it is not fixed.
+pub const PLAY_TOP: f32 = 0.14;
+pub const PLAY_BOTTOM: f32 = 0.92;
+pub const PLAY_LEFT: f32 = 0.04;
+pub const PLAY_RIGHT: f32 = 0.96;
+pub const PLAY_GAP: f32 = 0.04;
 
 /// One short piece of article text per card, so the desktop can space them apart.
 pub fn collect_articles(request: &str) -> Result<Vec<Article>> {
@@ -42,17 +67,28 @@ pub fn collect_articles(request: &str) -> Result<Vec<Article>> {
         }
     }
     let mut cards = Vec::new();
-    for (index, (text, src)) in pictured.into_iter().take(4).enumerate() {
+    for (index, (text, src)) in pictured.into_iter().take(8).enumerate() {
         let image = save_image(&src, index).unwrap_or_default();
-        cards.push(Article { text, image });
+        cards.push(Article {
+            text,
+            image,
+            image_side: String::new(),
+            x: 0.0,
+            y: 0.0,
+            width: 0.0,
+        });
     }
     for text in plain {
-        if cards.len() >= 4 {
+        if cards.len() >= 8 {
             break;
         }
         cards.push(Article {
             text,
             image: String::new(),
+            image_side: String::new(),
+            x: 0.0,
+            y: 0.0,
+            width: 0.0,
         });
     }
     let text = cards

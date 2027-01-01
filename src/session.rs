@@ -14,6 +14,10 @@ pub struct View {
     pub mode: String,
     pub text: String,
     pub articles: Vec<crate::browse::Article>,
+    pub scene: Vec<crate::browse::SceneItem>,
+    pub place_x: f32,
+    pub place_y: f32,
+    pub place_width: f32,
     pub reaction: String,
     pub voice_down: bool,
     pub bouncing: bool,
@@ -61,6 +65,10 @@ impl Session {
                         String::new()
                     },
                     articles: Vec::new(),
+                    scene: Vec::new(),
+                    place_x: 0.0,
+                    place_y: 0.0,
+                    place_width: 0.0,
                     reaction: String::new(),
                     voice_down,
                     bouncing: false,
@@ -161,6 +169,7 @@ impl Session {
             inner.view.mode = "idle".into();
             inner.view.text.clear();
             inner.view.articles.clear();
+            inner.view.scene.clear();
         }
         self.player.begin_talk();
         self.speak_answer(&line);
@@ -270,6 +279,7 @@ impl Session {
                 inner.settings_open = false;
                 inner.mic_pick = false;
                 inner.view.articles.clear();
+                inner.view.scene.clear();
                 inner.view.text = if inner.view.voice_down {
                     "Voice is down.\nCheck the speakers, then say try again.".into()
                 } else {
@@ -328,6 +338,7 @@ impl Session {
                 self.inner.lock().expect("session").view.text.clear();
                 reply
             }
+            Intent::Scene(query) => self.show_scene(&query),
             Intent::Browse(query) => self.collect_page(&query),
             Intent::Talk(line) => {
                 if self.inner.lock().expect("session").settings_open {
@@ -360,26 +371,25 @@ impl Session {
         }
     }
 
-    fn collect_page(&self, request: &str) -> String {
+    fn show_scene(&self, request: &str) -> String {
         {
             let mut inner = self.inner.lock().expect("session");
-            inner.view.mode = "working".into();
-            inner.view.text = "Collecting.".into();
+            inner.view.mode = "thinking".into();
+            inner.view.text = crate::grok::THINK_NOTICE.into();
         }
-        match crate::browse::collect_articles(request) {
-            Ok(cards) => {
-                let text = cards
-                    .iter()
-                    .map(|card| card.text.as_str())
-                    .collect::<Vec<_>>()
-                    .join("\n");
-                let spoken = "Here is the news.";
+        if std::env::var_os("OLU_TEST_REPLY").is_none() {
+            self.speak_answer(crate::grok::THINK_NOTICE);
+        }
+        match crate::grok::choose_scene(request).and_then(|raw| parse_scene(&raw)) {
+            Ok(items) => {
+                let spoken = "Here it is.";
                 self.speak_answer(spoken);
                 let mut inner = self.inner.lock().expect("session");
                 inner.view.mode = "listening".into();
                 inner.view.text.clear();
-                inner.view.articles = cards;
-                text
+                inner.view.articles.clear();
+                inner.view.scene = items;
+                spoken.into()
             }
             Err(err) => {
                 let message = err.to_string();
@@ -389,6 +399,110 @@ impl Session {
                 message
             }
         }
+    }
+
+    fn collect_page(&self, request: &str) -> String {
+        {
+            let mut inner = self.inner.lock().expect("session");
+            inner.view.mode = "working".into();
+            inner.view.text = "Collecting.".into();
+        }
+        match crate::browse::collect_articles(request) {
+            Ok(cards) => {
+                if std::env::var_os("OLU_TEST_REPLY").is_none() {
+                    self.speak_answer(crate::grok::THINK_NOTICE);
+                }
+                match Self::place_articles(&cards) {
+                    Ok(placed) => {
+                        let text = placed
+                            .iter()
+                            .map(|card| card.text.as_str())
+                            .collect::<Vec<_>>()
+                            .join("\n");
+                        let spoken = "Here is the news.";
+                        self.speak_answer(spoken);
+                        let mut inner = self.inner.lock().expect("session");
+                        inner.view.mode = "listening".into();
+                        inner.view.text.clear();
+                        inner.view.scene.clear();
+                        inner.view.articles = placed;
+                        text
+                    }
+                    Err(err) => {
+                        let message = err.to_string();
+                        let mut inner = self.inner.lock().expect("session");
+                        inner.view.mode = "confused".into();
+                        inner.view.text = message.clone();
+                        message
+                    }
+                }
+            }
+            Err(err) => {
+                let message = err.to_string();
+                let mut inner = self.inner.lock().expect("session");
+                inner.view.mode = "confused".into();
+                inner.view.text = message.clone();
+                message
+            }
+        }
+    }
+
+    fn place_reply(&self, text: &str) -> anyhow::Result<()> {
+        if std::env::var_os("OLU_TEST_REPLY").is_some() {
+            return Ok(());
+        }
+        let raw = crate::grok::choose_text_place(text)?;
+        let json = extract_json(&raw)?;
+        let parsed: serde_json::Value = serde_json::from_str(&json)?;
+        let x = parsed["x"].as_f64().unwrap_or(-1.0) as f32;
+        let y = parsed["y"].as_f64().unwrap_or(-1.0) as f32;
+        let width = parsed["width"].as_f64().unwrap_or(-1.0) as f32;
+        check_place(x, y, width, &[])?;
+        let mut inner = self.inner.lock().expect("session");
+        inner.view.place_x = x;
+        inner.view.place_y = y;
+        inner.view.place_width = width;
+        Ok(())
+    }
+
+    fn place_articles(cards: &[crate::browse::Article]) -> anyhow::Result<Vec<crate::browse::Article>> {
+        let raw = crate::grok::choose_article_layout(cards)?;
+        let _ = std::fs::write(crate::paths::runtime_dir().join("layout.json"), &raw);
+        let json = extract_json(&raw)?;
+        let parsed: serde_json::Value = serde_json::from_str(&json)?;
+        let chosen = parsed["articles"]
+            .as_array()
+            .ok_or_else(|| anyhow::anyhow!("Grok did not choose articles."))?;
+        if !(3..=4).contains(&chosen.len()) {
+            anyhow::bail!("Grok must choose 3 or 4 articles.");
+        }
+        let mut used_index = std::collections::HashSet::new();
+        let mut placed = Vec::new();
+        for item in chosen {
+            let index = item["index"].as_u64().ok_or_else(|| anyhow::anyhow!("Grok left out an article index."))? as usize;
+            let side = item["image_side"].as_str().unwrap_or("left").to_string();
+            let use_image = item["use_image"].as_bool().unwrap_or(false);
+            let x = item["x"].as_f64().unwrap_or(-1.0) as f32;
+            let y = item["y"].as_f64().unwrap_or(-1.0) as f32;
+            let width = item["width"].as_f64().unwrap_or(-1.0) as f32;
+            if index >= cards.len() || !used_index.insert(index) {
+                anyhow::bail!("Grok chose an article that is not available.");
+            }
+            if side != "left" && side != "right" {
+                anyhow::bail!("Grok chose an image corner that is not allowed.");
+            }
+            check_place(x, y, width, &placed)?;
+            let mut article = cards[index].clone();
+            article.image_side = side;
+            article.x = x;
+            article.y = y;
+            article.width = width;
+            if !use_image {
+                article.image.clear();
+            }
+            placed.push(article);
+        }
+        Ok(placed)
     }
 
     fn open_settings(&self) -> String {
@@ -496,11 +610,19 @@ impl Session {
             inner.view.mode = "thinking".into();
             inner.view.reaction.clear();
             inner.view.articles.clear();
+            inner.view.scene.clear();
             inner.history.clone()
         };
         match grok::reply(&history, line) {
             Ok(answer) => {
                 let answer = spoken_text(&answer);
+                if let Err(err) = self.place_reply(&answer) {
+                    let message = err.to_string();
+                    let mut inner = self.inner.lock().expect("session");
+                    inner.view.mode = "confused".into();
+                    inner.view.text = message.clone();
+                    return message;
+                }
                 {
                     let mut inner = self.inner.lock().expect("session");
                     inner.history.push(("Person".into(), line.to_string()));
@@ -617,6 +739,97 @@ fn spoken_text(text: &str) -> String {
         .filter(|line| !is_process_line(line))
         .collect::<Vec<_>>()
         .join(" ")
+}
+
+fn parse_scene(raw: &str) -> anyhow::Result<Vec<crate::browse::SceneItem>> {
+    let _ = std::fs::write(crate::paths::runtime_dir().join("scene.json"), raw);
+    let json = extract_json(raw)?;
+    let parsed: serde_json::Value = serde_json::from_str(&json)?;
+    let items = parsed["items"]
+        .as_array()
+        .ok_or_else(|| anyhow::anyhow!("Grok did not choose a display."))?;
+    if items.is_empty() {
+        anyhow::bail!("Grok chose an empty display.");
+    }
+    let mut scene = Vec::new();
+    for item in items {
+        let x = item["x"].as_f64().unwrap_or(-1.0) as f32;
+        let y = item["y"].as_f64().unwrap_or(-1.0) as f32;
+        let width = item["width"].as_f64().unwrap_or(0.16) as f32;
+        let height = item["height"].as_f64().unwrap_or(0.10) as f32;
+        check_scene_item(x, y, width, height, &scene)?;
+        scene.push(crate::browse::SceneItem {
+            kind: item["kind"].as_str().unwrap_or("text").to_string(),
+            text: item["text"].as_str().unwrap_or("").to_string(),
+            image: item["image"].as_str().unwrap_or("").to_string(),
+            shape: item["shape"].as_str().unwrap_or("").to_string(),
+            motion: item["motion"].as_str().unwrap_or("none").to_string(),
+            x,
+            y,
+            width,
+            height,
+        });
+    }
+    Ok(scene)
+}
+
+fn check_scene_item(
+    x: f32,
+    y: f32,
+    width: f32,
+    height: f32,
+    placed: &[crate::browse::SceneItem],
+) -> anyhow::Result<()> {
+    if x < crate::browse::PLAY_LEFT
+        || y < crate::browse::PLAY_TOP
+        || width < 0.02
+        || height < 0.02
+        || x + width > crate::browse::PLAY_RIGHT
+        || y + height > crate::browse::PLAY_BOTTOM
+    {
+        anyhow::bail!("Grok placed an item outside the play area.");
+    }
+    if x < 0.20 && y + height > 0.78 {
+        anyhow::bail!("Grok placed an item over Olu's corner.");
+    }
+    for other in placed {
+        let gap = 0.012;
+        let overlap_x = x < other.x + other.width + gap && other.x < x + width + gap;
+        let overlap_y = y < other.y + other.height + gap && other.y < y + height + gap;
+        if overlap_x && overlap_y {
+            anyhow::bail!("Grok placed items too close together.");
+        }
+    }
+    Ok(())
+}
+
+fn check_place(x: f32, y: f32, width: f32, placed: &[crate::browse::Article]) -> anyhow::Result<()> {
+    if x < crate::browse::PLAY_LEFT
+        || y < crate::browse::PLAY_TOP
+        || width < 0.18
+        || x + width > crate::browse::PLAY_RIGHT
+        || y > crate::browse::PLAY_BOTTOM
+    {
+        anyhow::bail!("Grok placed an item outside the play area.");
+    }
+    if x < 0.20 && y > 0.78 {
+        anyhow::bail!("Grok placed an item over Olu's corner.");
+    }
+    for other in placed {
+        let overlap_x = x < other.x + other.width + crate::browse::PLAY_GAP
+            && other.x < x + width + crate::browse::PLAY_GAP;
+        let overlap_y = (y - other.y).abs() < 0.22;
+        if overlap_x && overlap_y {
+            anyhow::bail!("Grok placed items too close together.");
+        }
+    }
+    Ok(())
+}
+
+fn extract_json(raw: &str) -> anyhow::Result<String> {
+    let start = raw.find('{').ok_or_else(|| anyhow::anyhow!("Grok did not return a layout."))?;
+    let end = raw.rfind('}').ok_or_else(|| anyhow::anyhow!("Grok did not return a layout."))?;
+    Ok(raw[start..=end].to_string())
 }
 
 fn settings_list() -> String {
@@ -848,9 +1061,15 @@ mod tests {
             "the reading area showed a refusal: {shown}"
         );
         assert!(
-            session.view().articles.len() >= 2 && shown.len() > 80,
+            session.view().articles.len() >= 3 && shown.len() > 80,
             "news collection returned no article text: {shown}"
         );
+        let mut cells = std::collections::HashSet::new();
+        for article in session.view().articles {
+            assert!(article.y >= crate::browse::PLAY_TOP, "article was placed against the top");
+            assert!(article.x >= crate::browse::PLAY_LEFT && article.x + article.width <= crate::browse::PLAY_RIGHT);
+            assert!(cells.insert(format!("{:.2},{:.2}", article.x, article.y)), "two articles share a place");
+        }
     }
 
     #[test]
