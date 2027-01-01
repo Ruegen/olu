@@ -179,10 +179,17 @@ pub fn pcm_socket_path() -> std::path::PathBuf {
 }
 
 pub fn connect_pcm() -> Result<UnixStream> {
-    let path = pcm_socket_path();
+    connect_socket(&pcm_socket_path(), "connect mic meter")
+}
+
+pub fn connect_monitor() -> Result<UnixStream> {
+    connect_socket(&crate::playback::monitor_socket_path(), "connect playback monitor")
+}
+
+fn connect_socket(path: &std::path::Path, label: &str) -> Result<UnixStream> {
     let started = Instant::now();
     loop {
-        match UnixStream::connect(&path) {
+        match UnixStream::connect(path) {
             Ok(stream) => {
                 stream.set_read_timeout(Some(Duration::from_secs(2)))?;
                 return Ok(stream);
@@ -190,7 +197,7 @@ pub fn connect_pcm() -> Result<UnixStream> {
             Err(_) if started.elapsed() < Duration::from_secs(3) => {
                 std::thread::sleep(Duration::from_millis(40));
             }
-            Err(err) => return Err(err).context("connect mic meter"),
+            Err(err) => return Err(err).context(label.to_string()),
         }
     }
 }
@@ -214,23 +221,20 @@ pub fn meter_loop() -> Result<()> {
     listener.set_nonblocking(true)?;
     let clients: Arc<Mutex<Vec<UnixStream>>> = Arc::new(Mutex::new(Vec::new()));
     let accept_clients = clients.clone();
-    std::thread::spawn(move || {
-        loop {
-            match listener.accept() {
-                Ok((stream, _)) => {
-                    let _ = stream.set_nonblocking(false);
-                    accept_clients.lock().expect("mic clients").push(stream);
-                }
-                Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
-                    std::thread::sleep(Duration::from_millis(40));
-                }
-                Err(_) => std::thread::sleep(Duration::from_millis(80)),
-            }
-        }
-    });
+    std::thread::spawn(move || accept_loop(listener, accept_clients));
+    let monitor_sock = crate::playback::monitor_socket_path();
+    let _ = std::fs::remove_file(&monitor_sock);
+    let monitor_listener = UnixListener::bind(&monitor_sock).context("bind playback monitor")?;
+    monitor_listener.set_nonblocking(true)?;
+    let monitor_clients: Arc<Mutex<Vec<UnixStream>>> = Arc::new(Mutex::new(Vec::new()));
+    let accept_monitor = monitor_clients.clone();
+    std::thread::spawn(move || accept_loop(monitor_listener, accept_monitor));
     let (pcm_tx, pcm_rx) = mpsc::sync_channel::<Vec<u8>>(48);
     let writer_clients = clients.clone();
     std::thread::spawn(move || pcm_writer(pcm_rx, writer_clients));
+    let (monitor_tx, monitor_rx) = mpsc::sync_channel::<Vec<u8>>(48);
+    let writer_monitor = monitor_clients.clone();
+    std::thread::spawn(move || pcm_writer(monitor_rx, writer_monitor));
 
     let mut known = capture_sources().unwrap_or_default();
     let mut active = preferred(&known, &[]);
@@ -247,9 +251,24 @@ pub fn meter_loop() -> Result<()> {
             continue;
         };
         let _ = std::fs::write(runtime.join("mic"), &device);
-        if let Err(_err) = meter_once(&device, live, &known, &pcm_tx) {
+        if let Err(_err) = meter_once(&device, live, &known, &pcm_tx, &monitor_tx) {
             write_meter(live, 0.0);
             std::thread::sleep(Duration::from_millis(200));
+        }
+    }
+}
+
+fn accept_loop(listener: UnixListener, clients: Arc<Mutex<Vec<UnixStream>>>) {
+    loop {
+        match listener.accept() {
+            Ok((stream, _)) => {
+                let _ = stream.set_nonblocking(false);
+                clients.lock().expect("pcm clients").push(stream);
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
+                std::thread::sleep(Duration::from_millis(40));
+            }
+            Err(_) => std::thread::sleep(Duration::from_millis(80)),
         }
     }
 }
@@ -273,8 +292,11 @@ fn meter_once(
     live: bool,
     known: &[Source],
     pcm_tx: &SyncSender<Vec<u8>>,
+    monitor_tx: &SyncSender<Vec<u8>>,
 ) -> Result<()> {
     let mut child = start(device)?;
+    let mut monitor = start_monitor().ok();
+    let mut mix = crate::playback::Mix::new();
     let mut checked = Instant::now();
     loop {
         // Device checks stay off the 30 ms bar path so pactl cannot freeze the meter.
@@ -283,27 +305,82 @@ fn meter_once(
             if preferred(&sources, known).as_deref() != Some(device) {
                 let _ = child.kill();
                 let _ = child.wait();
+                if let Some(monitor) = monitor.as_mut() {
+                    let _ = monitor.kill();
+                    let _ = monitor.wait();
+                }
                 return Ok(());
             }
             checked = Instant::now();
         }
         // 30 ms frames keep the bars in time with speech, including while Olu is busy.
         let samples = read_chunk(&mut child, 480)?;
+        let played = match monitor.as_mut() {
+            Some(monitor_child) => read_chunk(monitor_child, 480).unwrap_or_else(|_| vec![0.0; 480]),
+            None => vec![0.0; 480],
+        };
+        mix.push_monitor(&played);
+        // Stay listening while a video is on screen. Only the speaker mix is removed.
+        let (listen, from_playback) = if crate::playback::video_playing() {
+            mix.clean(&samples)
+        } else {
+            (samples.clone(), false)
+        };
         // Listening and thinking show the live mic. While Olu is speaking, its own
-        // HISENSE playback must not drive the bars.
-        let level = if playback_active() {
+        // HISENSE playback must not drive the bars. Video sound is kept off the bars too.
+        let level = if playback_active() || from_playback {
             0.0
         } else {
-            chunk_level(&samples)
+            chunk_level(&listen)
         };
         write_meter(live, level);
-        let mut bytes = Vec::with_capacity(samples.len() * 2);
-        for sample in &samples {
-            let value = (sample.clamp(-1.0, 1.0) * 32767.0) as i16;
-            bytes.extend_from_slice(&value.to_le_bytes());
-        }
-        let _ = pcm_tx.try_send(bytes);
+        let _ = pcm_tx.try_send(pack_pcm(&listen));
+        let _ = monitor_tx.try_send(pack_pcm(&played));
     }
+}
+
+fn pack_pcm(samples: &[f32]) -> Vec<u8> {
+    let mut bytes = Vec::with_capacity(samples.len() * 2);
+    for sample in samples {
+        let value = (sample.clamp(-1.0, 1.0) * 32767.0) as i16;
+        bytes.extend_from_slice(&value.to_le_bytes());
+    }
+    bytes
+}
+
+fn start_monitor() -> Result<Child> {
+    let monitor = speaker_monitor();
+    start(&monitor)
+}
+
+fn speaker_monitor() -> String {
+    let default = pactl_line(&["get-default-sink"]);
+    // The RODE jack is a headphone monitor. Desk speakers are the HDMI display.
+    let sink = if default.contains("usb-RODE") {
+        pactl_line(&["list", "short", "sinks"])
+            .lines()
+            .find_map(|line| {
+                let name = line.split('\t').nth(1)?.trim();
+                name.contains("hdmi").then(|| name.to_string())
+            })
+            .unwrap_or(default)
+    } else {
+        default
+    };
+    if sink.ends_with(".monitor") {
+        sink
+    } else {
+        format!("{sink}.monitor")
+    }
+}
+
+fn pactl_line(args: &[&str]) -> String {
+    Command::new("pactl")
+        .args(args)
+        .output()
+        .ok()
+        .map(|out| String::from_utf8_lossy(&out.stdout).trim().to_string())
+        .unwrap_or_default()
 }
 
 #[cfg(test)]

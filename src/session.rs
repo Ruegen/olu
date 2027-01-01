@@ -136,6 +136,8 @@ impl Session {
         view.accent = theme.accent;
         view.foreground = theme.foreground;
         view.font = theme.font;
+        let playing = !view.video.is_empty() && view.video_state == "playing";
+        crate::playback::write_video_flag(playing, view.video_muted);
         view
     }
 
