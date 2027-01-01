@@ -1,4 +1,4 @@
-use std::process::{Command, Stdio};
+use std::process::Command;
 
 /// A real place for this computer, or "unknown".
 /// The username, home path, and hostname are not a place.
@@ -10,11 +10,10 @@ pub fn computer_place() -> String {
 }
 
 fn lookup() -> Option<String> {
-    let out = Command::new("curl")
-        .args(["-fsSL", "--max-time", "8", "https://ipinfo.io/json"])
-        .stdin(Stdio::null())
-        .output()
-        .ok()?;
+    let out = crate::work::output(
+        Command::new("curl").args(["-fsSL", "--max-time", "8", "https://ipinfo.io/json"]),
+    )
+    .ok()?;
     if !out.status.success() {
         return None;
     }

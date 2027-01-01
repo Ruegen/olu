@@ -1,5 +1,5 @@
 use anyhow::{bail, Context, Result};
-use std::process::{Command, Stdio};
+use std::process::Command;
 use std::time::{Duration, Instant};
 
 const USER_AGENT: &str = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Safari/537.36";
@@ -351,10 +351,7 @@ fn dump_dom(url: &str) -> Result<String> {
 }
 
 fn fetch_page(url: &str) -> Result<String> {
-    let fetched = Command::new("curl")
-        .args(["-fsSL", "--max-time", "12", url])
-        .stdin(Stdio::null())
-        .output();
+    let fetched = crate::work::output(Command::new("curl").args(["-fsSL", "--max-time", "12", url]));
     let out = fetched.context("fetch the page")?;
     if !out.status.success() {
         bail!("The page could not be fetched.");
@@ -374,7 +371,8 @@ fn headless_dom(url: &str) -> Result<String> {
     let profile = crate::paths::runtime_dir().join("chromium-headless");
     let _ = std::fs::remove_dir_all(&profile);
     std::fs::create_dir_all(&profile)?;
-    let output = Command::new("timeout")
+    let mut browser = Command::new("timeout");
+    browser
         .args([
             "15",
             "chromium",
@@ -388,10 +386,8 @@ fn headless_dom(url: &str) -> Result<String> {
         ])
         .arg(format!("--user-data-dir={}", profile.display()))
         .arg("--dump-dom")
-        .arg(url)
-        .stdin(Stdio::null())
-        .output()
-        .context("start the headless browser")?;
+        .arg(url);
+    let output = crate::work::output(&mut browser).context("start the headless browser")?;
     let _ = std::fs::remove_dir_all(&profile);
     if !output.status.success() {
         bail!("The headless browser could not read the page.");
@@ -469,8 +465,8 @@ fn save_image(url: &str, index: usize) -> Option<String> {
     let dir = crate::paths::runtime_dir().join("article-images");
     std::fs::create_dir_all(&dir).ok()?;
     let path = dir.join(format!("article-{index}.jpg"));
-    let status = Command::new("curl")
-        .args([
+    let status = crate::work::status(
+        Command::new("curl").args([
             "-fsSL",
             "-A",
             USER_AGENT,
@@ -479,12 +475,9 @@ fn save_image(url: &str, index: usize) -> Option<String> {
             "-o",
             path.to_str()?,
             url,
-        ])
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-        .ok()?;
+        ]),
+    )
+    .ok()?;
     if status.success() && path.metadata().ok()?.len() > 1000 {
         Some(path.display().to_string())
     } else {
