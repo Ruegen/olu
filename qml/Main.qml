@@ -233,7 +233,11 @@ Window {
                 root.micMissing = root.state.mic_missing === true;
                 root.micLevel = root.state.mic_level || 0;
             }
-            if (root.state.reaction) omi.react(root.state.reaction);
+            if (root.state.reaction) {
+                omi.react(root.state.reaction);
+                root.omiReaction = root.state.reaction;
+                root.omiReactionSeq += 1;
+            }
             const open = root.state.password === true;
             root.passwordVisible = open;
             if (open && !root.passwordOpen) {
@@ -280,8 +284,38 @@ Window {
         onTriggered: root.pullMic()
     }
 
+    property int omiReactionSeq: 0
+    property string omiReaction: ""
+
+    function pushOmiPlace() {
+        if (!root.endpoint)
+            return
+        const xhr = new XMLHttpRequest()
+        xhr.open("POST", root.endpoint + "/omi-place")
+        xhr.send(JSON.stringify({
+            x: Math.round(omi.x),
+            y: Math.round(omi.y),
+            w: Math.round(omi.width),
+            h: Math.round(omi.height),
+            mode: omi.mode,
+            color: String(root.accentColor),
+            visible: !root.assetFullscreen,
+            reaction: root.omiReaction,
+            reaction_seq: root.omiReactionSeq
+        }))
+    }
+
+    Timer {
+        interval: 16
+        running: true
+        repeat: true
+        onTriggered: root.pushOmiPlace()
+    }
+
     Omi {
         id: omi
+        // The visible Omi is its own window, kept above the floating assets.
+        opacity: 0
         visible: !root.assetFullscreen
         width: root.articleMode ? 108 : 300
         height: root.articleMode ? 108 : 300

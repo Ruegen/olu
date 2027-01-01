@@ -316,6 +316,12 @@ pub fn install_rules() {
     let _ = eval(
         "olu_talk_opacity = hl.window_rule({ name = \"olu-talk-opaque\", match = { title = \"^Olu$\" }, opacity = \"1.0 override 1.0 override\" })",
     );
+    let _ = eval(
+        "hl.window_rule({ name = \"olu-omi\", match = { title = \"^olu-omi$\" }, float = true, border_size = 0, rounding = 0, no_focus = true, no_initial_focus = true, [\"hyprbars:no_bar\"] = true, tag = \"-omarchy-titlebar\" })",
+    );
+    let _ = eval(
+        "olu_omi_opacity = hl.window_rule({ name = \"olu-omi-opaque\", match = { title = \"^olu-omi$\" }, opacity = \"1.0 override 1.0 override\" })",
+    );
     set_opacity_lock(true);
 }
 
@@ -440,6 +446,54 @@ pub fn keep_olu_focused() {
     let _ = eval(
         "local olu = hl.get_window(\"title:Olu\"); if olu then hl.dispatch(hl.dsp.focus({ window = olu })) end",
     );
+    raise_omi();
+}
+
+pub fn raise_omi() {
+    let _ = eval(
+        "local omi = hl.get_window(\"title:olu-omi\"); if omi then hl.dispatch(hl.dsp.window.alter_zorder({ mode = \"top\", window = omi })) end",
+    );
+}
+
+pub fn follow_omi() {
+    let path = crate::paths::runtime_dir().join("omi-place.json");
+    let Ok(text) = std::fs::read_to_string(path) else {
+        return;
+    };
+    let Ok(place) = serde_json::from_str::<Value>(&text) else {
+        return;
+    };
+    if place["visible"].as_bool() == Some(false) {
+        return;
+    }
+    let (ox, oy) = monitor_origin();
+    let x = ox + place["x"].as_i64().unwrap_or(0) as i32;
+    let y = oy + place["y"].as_i64().unwrap_or(0) as i32;
+    let w = place["w"].as_i64().unwrap_or(108).max(40) as i32;
+    let h = place["h"].as_i64().unwrap_or(108).max(40) as i32;
+    let _ = eval(&format!(
+        "local omi = hl.get_window(\"title:olu-omi\"); if omi then hl.dispatch(hl.dsp.window.resize({{ x = {w}, y = {h}, relative = false, window = omi }})); hl.dispatch(hl.dsp.window.move({{ x = {x}, y = {y}, relative = false, window = omi }})); hl.dispatch(hl.dsp.window.alter_zorder({{ mode = \"top\", window = omi }})); end"
+    ));
+}
+
+pub fn start_omi() -> Result<Child> {
+    let root = crate::paths::repo_root();
+    let child = Command::new("qml6")
+        .arg(root.join("qml/OmiWindow.qml"))
+        .env("QML_XHR_ALLOW_FILE_READ", "1")
+        .env("OLU_ROOT", root.display().to_string())
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .context("start Omi window")?;
+    let pid = child.id();
+    let address = wait_for_window(pid, "olu-omi")?;
+    dress(&address)?;
+    follow_omi();
+    raise_omi();
+    keep_olu_focus();
+    Ok(child)
 }
 
 fn keep_olu_focus() {
