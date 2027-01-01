@@ -11,6 +11,8 @@ pub enum Intent {
     Browse(String),
     Scene(String),
     Video,
+    Photos,
+    NextPhoto,
     Pause,
     Resume,
     Password,
@@ -27,6 +29,7 @@ pub fn parse(text: &str) -> Intent {
         "pause" | "pause playback" | "pause the video" | "pause video" => Intent::Pause,
         "resume" | "continue" | "play" | "resume playback" | "play the video" => Intent::Resume,
         "clear" | "olu clear" | "please clear" => Intent::Clear,
+        "next" | "next photo" | "show the next photo" => Intent::NextPhoto,
         "close" | "olu close" | "please close" => Intent::Close,
         "hotkeys" | "olu hotkeys" | "what are the hotkeys" | "show hotkeys" => Intent::Hotkeys,
         "olu settings" | "settings" | "marvis settings" | "change my settings"
@@ -36,6 +39,7 @@ pub fn parse(text: &str) -> Intent {
         "email" | "read email" | "check email" => Intent::Email,
         "sudo" | "password" => Intent::Password,
         "code" | "coding" => Intent::Code,
+        other if wants_photos(other) => Intent::Photos,
         other if wants_video(other) => Intent::Video,
         other if wants_display(other) => Intent::Scene(text.trim().to_string()),
         other if other.starts_with("browse ") || crate::browse::wants_collection(other) => {
@@ -46,6 +50,11 @@ pub fn parse(text: &str) -> Intent {
         }
         _ => Intent::Talk(text.trim().to_string()),
     }
+}
+
+fn wants_photos(text: &str) -> bool {
+    let lower = text.to_ascii_lowercase();
+    lower.contains("photo") || lower.contains("picture")
 }
 
 fn wants_video(text: &str) -> bool {
@@ -91,6 +100,8 @@ mod tests {
         assert_eq!(parse("pause"), Intent::Pause);
         assert_eq!(parse("stop playback"), Intent::Stop);
         assert_eq!(parse("play a video"), Intent::Video);
+        assert_eq!(parse("show me my last photos"), Intent::Photos);
+        assert_eq!(parse("next"), Intent::NextPhoto);
         assert_eq!(parse(" clear "), Intent::Clear);
         assert_eq!(parse("close"), Intent::Close);
         assert!(matches!(parse("tell me a joke"), Intent::Talk(_)));

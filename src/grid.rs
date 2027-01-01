@@ -86,7 +86,10 @@ pub fn tool_json() -> String {
             "do not use reserved_for_olu",
             "news and articles are separate pieces: give each article its own space",
             "one subject, such as weather, is one organized display: keep related facts together and aligned, do not scatter them like news articles",
-            "a diagram may be an imported SVG file; theme colors are optional for that diagram, not a hard rule"
+            "a diagram may be an imported SVG file; theme colors are optional for that diagram, not a hard rule",
+            "every piece stays fully on the screen; nothing may cover or clip Olu",
+            "photos may overlap each other, but each photo stays fully visible and clear of Olu",
+            "leave the lower-left corner empty: Olu sits there and must stay fully visible"
         ]
     });
     let text = body.to_string();
@@ -160,7 +163,7 @@ pub fn describe() -> String {
          One cell: {cell_w} x {cell_h} logical pixels.\n\
          Column 0, row 0 is the top-left cell of the play area.\n\
          Place with col, row, col_span, and row_span. Leave a gutter inside each span.\n\
-         Keep the lower-left corner free for Olu: columns 0-1 and rows 6-7.\n\
+         Keep the lower-left corner free for Olu: columns 0-1 and rows 6-7. Every piece must stay fully on the screen. Nothing may cover or clip Olu.\n\
          Images and icons should span enough cells to stay readable. On this screen, a clear image is at least 3 columns by 2 rows.\n",
         monitor = screen.monitor,
         pw = screen.physical_w,

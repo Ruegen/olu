@@ -11,6 +11,7 @@ mod name;
 mod noise;
 mod notes;
 mod paths;
+mod photos;
 mod place;
 mod player;
 mod session;

@@ -177,6 +177,23 @@ fn weather_place_rule(request: &str) -> String {
     }
 }
 
+/// Ask Grok to place the last photos. Overlap is allowed for a photo stack.
+pub fn choose_photo_layout(photos: &[String]) -> Result<String> {
+    let _ = crate::grid::tool_json();
+    let mut prompt = String::from(
+        "Place these photos on Olu's grid. Read /run/user/1000/olu/grid.json once. Do not search the repo. Reply with JSON only.\n\
+         Overlap is allowed. Make a loose stack. Keep every photo fully on the screen. Do not cover or clip Olu. Leave columns 0-1 and rows 6-7 empty.\n\
+         JSON shape: {\"items\":[{\"kind\":\"image\",\"image\":\"/path.jpg\",\"col\":2,\"row\":1,\"col_span\":4,\"row_span\":3}]}\n\
+         Photos:\n",
+    );
+    for (index, photo) in photos.iter().enumerate() {
+        prompt.push_str(&format!("{index}: {photo}\n"));
+    }
+    let reply = reasoning_with_tools(&prompt)?;
+    note_route("grok-4.7 photos");
+    Ok(reply)
+}
+
 /// Ask Grok where a reply or other text should sit in the play area.
 pub fn choose_text_place(text: &str) -> Result<String> {
     let prompt = format!(

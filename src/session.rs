@@ -42,6 +42,7 @@ struct Inner {
     previous_workspace: Option<i64>,
     mic_pick: bool,
     settings_open: bool,
+    photo_index: usize,
 }
 
 pub struct Session {
@@ -93,6 +94,7 @@ impl Session {
                 previous_workspace: crate::workspace::active_workspace().ok(),
                 mic_pick: false,
                 settings_open: false,
+                photo_index: 0,
             }),
             player: Player::new(),
             voice: Mutex::new(voice),
@@ -297,6 +299,8 @@ impl Session {
                 "playing".into()
             }
             Intent::Video => self.play_video(),
+            Intent::Photos => self.show_photos(),
+            Intent::NextPhoto => self.next_photo(),
             Intent::Clear => {
                 self.player.cut();
                 let mut inner = self.inner.lock().expect("session");
@@ -400,6 +404,53 @@ impl Session {
                 self.talk(&line)
             }
         }
+    }
+
+    fn show_photos(&self) -> String {
+        {
+            let mut inner = self.inner.lock().expect("session");
+            inner.view.mode = "thinking".into();
+            inner.view.text = crate::grok::THINK_NOTICE.into();
+        }
+        let photos = match crate::photos::last_five() {
+            Ok(photos) if !photos.is_empty() => photos,
+            Ok(_) => return self.photo_error("No photos in the folder."),
+            Err(err) => return self.photo_error(&err.to_string()),
+        };
+        match crate::grok::choose_photo_layout(&photos).and_then(|raw| parse_photos(&raw, &photos)) {
+            Ok(items) => {
+                let mut inner = self.inner.lock().expect("session");
+                inner.view.mode = "listening".into();
+                inner.view.text.clear();
+                inner.view.articles.clear();
+                inner.view.video.clear();
+                inner.view.video_state.clear();
+                inner.view.scene = items;
+                inner.photo_index = 0;
+                "photos".into()
+            }
+            Err(err) => self.photo_error(&err.to_string()),
+        }
+    }
+
+    fn next_photo(&self) -> String {
+        let mut inner = self.inner.lock().expect("session");
+        if inner.view.scene.is_empty() || inner.view.scene.iter().all(|item| item.image.is_empty()) {
+            return "no photos".into();
+        }
+        inner.photo_index = (inner.photo_index + 1) % inner.view.scene.len();
+        let front = inner.photo_index;
+        for (index, item) in inner.view.scene.iter_mut().enumerate() {
+            item.z = if index == front { 2 } else { 1 };
+        }
+        "next".into()
+    }
+
+    fn photo_error(&self, message: &str) -> String {
+        let mut inner = self.inner.lock().expect("session");
+        inner.view.mode = "confused".into();
+        inner.view.text = message.to_string();
+        message.to_string()
     }
 
     fn play_video(&self) -> String {
@@ -517,7 +568,8 @@ impl Session {
         let x = parsed["x"].as_f64().unwrap_or(-1.0) as f32;
         let y = parsed["y"].as_f64().unwrap_or(-1.0) as f32;
         let width = parsed["width"].as_f64().unwrap_or(-1.0) as f32;
-        check_place(x, y, width, &[])?;
+        let (x, y, width, height) = fit_piece(x, y, width, 0.16)?;
+        check_visible(x, y, width, height)?;
         let mut inner = self.inner.lock().expect("session");
         inner.view.place_x = x;
         inner.view.place_y = y;
@@ -542,7 +594,14 @@ impl Session {
             let index = item["index"].as_u64().ok_or_else(|| anyhow::anyhow!("Grok left out an article index."))? as usize;
             let side = item["image_side"].as_str().unwrap_or("left").to_string();
             let use_image = item["use_image"].as_bool().unwrap_or(false);
-            let (x, y, width, _) = scene_rect(item);
+            let (x, y, width, height) = scene_rect(item);
+            let need = height.max(article_height(width));
+            let y = if y + need > crate::browse::PLAY_BOTTOM {
+                (crate::browse::PLAY_BOTTOM - need).max(crate::browse::PLAY_TOP)
+            } else {
+                y
+            };
+            let (x, y, width, _) = fit_piece(x, y, width, need)?;
             if index >= cards.len() || !used_index.insert(index) {
                 anyhow::bail!("Grok chose an article that is not available.");
             }
@@ -881,6 +940,7 @@ fn parse_scene(raw: &str) -> anyhow::Result<Vec<crate::browse::SceneItem>> {
     let mut scene = Vec::new();
     for item in items {
         let (x, y, width, height) = scene_rect(item);
+        let (x, y, width, height) = fit_piece(x, y, width, height)?;
         check_scene_item(x, y, width, height, &scene)?;
         scene.push(crate::browse::SceneItem {
             kind: item["kind"].as_str().unwrap_or("text").to_string(),
@@ -892,9 +952,59 @@ fn parse_scene(raw: &str) -> anyhow::Result<Vec<crate::browse::SceneItem>> {
             y,
             width,
             height,
+            z: 1,
         });
     }
     Ok(scene)
+}
+
+fn parse_photos(raw: &str, photos: &[String]) -> anyhow::Result<Vec<crate::browse::SceneItem>> {
+    let _ = std::fs::write(crate::paths::runtime_dir().join("photos.json"), raw);
+    let json = extract_json(raw)?;
+    let parsed: serde_json::Value = serde_json::from_str(&json)?;
+    let items = parsed["items"]
+        .as_array()
+        .ok_or_else(|| anyhow::anyhow!("Grok did not place the photos."))?;
+    if items.is_empty() {
+        anyhow::bail!("Grok placed no photos.");
+    }
+    let mut scene = Vec::new();
+    for (index, item) in items.iter().enumerate() {
+        let (x, y, width, height) = scene_rect(item);
+        let (x, y, width, height) = fit_piece(x, y, width, height)?;
+        check_visible(x, y, width, height)?;
+        let image = item["image"]
+            .as_str()
+            .filter(|path| !path.is_empty())
+            .map(str::to_string)
+            .or_else(|| photos.get(index).cloned())
+            .unwrap_or_default();
+        scene.push(crate::browse::SceneItem {
+            kind: "image".into(),
+            text: String::new(),
+            image,
+            shape: String::new(),
+            motion: String::new(),
+            x,
+            y,
+            width,
+            height,
+            z: if index == 0 { 2 } else { 1 },
+        });
+    }
+    Ok(scene)
+}
+
+fn fit_piece(x: f32, y: f32, width: f32, height: f32) -> anyhow::Result<(f32, f32, f32, f32)> {
+    crate::browse::clamp_piece(x, y, width, height)
+        .ok_or_else(|| anyhow::anyhow!("A piece would be cut off or cover Olu."))
+}
+
+fn check_visible(x: f32, y: f32, width: f32, height: f32) -> anyhow::Result<()> {
+    if !crate::browse::piece_is_clear(x, y, width, height) {
+        anyhow::bail!("A piece would be cut off or cover Olu.");
+    }
+    Ok(())
 }
 
 fn check_scene_item(
@@ -904,6 +1014,7 @@ fn check_scene_item(
     height: f32,
     placed: &[crate::browse::SceneItem],
 ) -> anyhow::Result<()> {
+    check_visible(x, y, width, height)?;
     if x < crate::browse::PLAY_LEFT
         || y < crate::browse::PLAY_TOP
         || width < 0.02
@@ -912,13 +1023,6 @@ fn check_scene_item(
         || y + height > crate::browse::PLAY_BOTTOM
     {
         anyhow::bail!("Grok placed an item outside the play area.");
-    }
-    let corner_x = crate::browse::PLAY_LEFT
-        + 2.0 * (crate::browse::PLAY_RIGHT - crate::browse::PLAY_LEFT) / crate::grid::COLS;
-    let corner_y = crate::browse::PLAY_TOP
-        + 6.0 * (crate::browse::PLAY_BOTTOM - crate::browse::PLAY_TOP) / crate::grid::ROWS;
-    if x < corner_x && y + height > corner_y {
-        anyhow::bail!("Grok placed an item over Olu's corner.");
     }
     for other in placed {
         let overlap_x = x < other.x + other.width && other.x < x + width;
@@ -930,21 +1034,25 @@ fn check_scene_item(
     Ok(())
 }
 
+fn article_height(width: f32) -> f32 {
+    (width * 0.42).clamp(0.18, 0.36)
+}
+
 fn check_place(x: f32, y: f32, width: f32, placed: &[crate::browse::Article]) -> anyhow::Result<()> {
+    if width < 0.18 {
+        anyhow::bail!("Grok placed an item outside the play area.");
+    }
+    check_visible(x, y, width, article_height(width))?;
     if x < crate::browse::PLAY_LEFT
         || y < crate::browse::PLAY_TOP
-        || width < 0.18
         || x + width > crate::browse::PLAY_RIGHT
-        || y > crate::browse::PLAY_BOTTOM
+        || y + article_height(width) > crate::browse::PLAY_BOTTOM
     {
         anyhow::bail!("Grok placed an item outside the play area.");
     }
-    if x < 0.20 && y > 0.78 {
-        anyhow::bail!("Grok placed an item over Olu's corner.");
-    }
     for other in placed {
         let overlap_x = x < other.x + other.width && other.x < x + width;
-        let overlap_y = y < other.y + 0.18 && other.y < y + 0.18;
+        let overlap_y = y < other.y + article_height(other.width) && other.y < y + article_height(width);
         if overlap_x && overlap_y {
             anyhow::bail!("Grok placed items too close together.");
         }
