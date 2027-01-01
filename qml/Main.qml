@@ -24,6 +24,7 @@ Window {
         mic_live: false,
         mic_missing: true,
         mic_level: 0,
+        recognizing: false,
         background: "#131918",
         panel: "#202927",
         accent: "#d6b779",
@@ -45,6 +46,7 @@ Window {
     property bool micMissing: true
     property bool speakersReady: false
     property real micLevel: 0
+    property bool recognizing: false
     property bool replyShown: false
     property real replyOpacity: 0
     property string pendingLine: ""
@@ -270,6 +272,7 @@ Window {
             if (root.state.last_slot)
                 root.lastSlot = root.state.last_slot;
             root.speakersReady = root.state.speakers_ready === true;
+            root.recognizing = root.state.recognizing === true;
             root.pushOmiPlace();
             if (root.state.reaction && root.state.reaction !== root.seenReaction) {
                 root.seenReaction = root.state.reaction;
@@ -524,6 +527,36 @@ Window {
         const xhr = new XMLHttpRequest()
         xhr.open("POST", root.endpoint + "/workspace")
         xhr.send(String(slot))
+    }
+
+    Item {
+        id: recognitionSpinner
+        visible: root.micLive && !root.assetFullscreen
+        anchors.verticalCenter: micSignal.verticalCenter
+        anchors.right: micSignal.left
+        anchors.rightMargin: 10
+        width: 16
+        height: 16
+        Accessible.role: Accessible.Graphic
+        Accessible.name: root.recognizing ? "Recognizing speech" : "Recognition idle"
+
+        Rectangle {
+            id: spinnerRing
+            anchors.fill: parent
+            radius: 0
+            color: "transparent"
+            border.width: 2
+            border.color: root.accentColor
+            opacity: root.recognizing ? 1 : 0.45
+
+            RotationAnimation on rotation {
+                from: 0
+                to: 360
+                duration: 900
+                loops: Animation.Infinite
+                running: root.recognizing && recognitionSpinner.visible
+            }
+        }
     }
 
     Item {
