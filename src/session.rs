@@ -482,9 +482,7 @@ impl Session {
             let index = item["index"].as_u64().ok_or_else(|| anyhow::anyhow!("Grok left out an article index."))? as usize;
             let side = item["image_side"].as_str().unwrap_or("left").to_string();
             let use_image = item["use_image"].as_bool().unwrap_or(false);
-            let x = item["x"].as_f64().unwrap_or(-1.0) as f32;
-            let y = item["y"].as_f64().unwrap_or(-1.0) as f32;
-            let width = item["width"].as_f64().unwrap_or(-1.0) as f32;
+            let (x, y, width, _) = scene_rect(item);
             if index >= cards.len() || !used_index.insert(index) {
                 anyhow::bail!("Grok chose an article that is not available.");
             }
@@ -741,6 +739,36 @@ fn spoken_text(text: &str) -> String {
         .join(" ")
 }
 
+fn scene_image(raw: &str, index: usize) -> String {
+    let text = raw.trim();
+    if !text.contains("<svg") {
+        return text.to_string();
+    }
+    let dir = crate::paths::runtime_dir().join("diagrams");
+    let _ = std::fs::create_dir_all(&dir);
+    let path = dir.join(format!("diagram-{index}.svg"));
+    if std::fs::write(&path, text).is_ok() {
+        path.to_string_lossy().to_string()
+    } else {
+        String::new()
+    }
+}
+
+fn scene_rect(item: &serde_json::Value) -> (f32, f32, f32, f32) {
+    if let Some(col) = item["col"].as_f64() {
+        let row = item["row"].as_f64().unwrap_or(0.0) as f32;
+        let col_span = item["col_span"].as_f64().unwrap_or(3.0) as f32;
+        let row_span = item["row_span"].as_f64().unwrap_or(1.0) as f32;
+        return crate::grid::cell_rect(col as f32, row, col_span, row_span);
+    }
+    (
+        item["x"].as_f64().unwrap_or(-1.0) as f32,
+        item["y"].as_f64().unwrap_or(-1.0) as f32,
+        item["width"].as_f64().unwrap_or(0.16) as f32,
+        item["height"].as_f64().unwrap_or(0.10) as f32,
+    )
+}
+
 fn parse_scene(raw: &str) -> anyhow::Result<Vec<crate::browse::SceneItem>> {
     let _ = std::fs::write(crate::paths::runtime_dir().join("scene.json"), raw);
     let json = extract_json(raw)?;
@@ -753,15 +781,12 @@ fn parse_scene(raw: &str) -> anyhow::Result<Vec<crate::browse::SceneItem>> {
     }
     let mut scene = Vec::new();
     for item in items {
-        let x = item["x"].as_f64().unwrap_or(-1.0) as f32;
-        let y = item["y"].as_f64().unwrap_or(-1.0) as f32;
-        let width = item["width"].as_f64().unwrap_or(0.16) as f32;
-        let height = item["height"].as_f64().unwrap_or(0.10) as f32;
+        let (x, y, width, height) = scene_rect(item);
         check_scene_item(x, y, width, height, &scene)?;
         scene.push(crate::browse::SceneItem {
             kind: item["kind"].as_str().unwrap_or("text").to_string(),
             text: item["text"].as_str().unwrap_or("").to_string(),
-            image: item["image"].as_str().unwrap_or("").to_string(),
+            image: scene_image(item["image"].as_str().unwrap_or(""), scene.len()),
             shape: item["shape"].as_str().unwrap_or("").to_string(),
             motion: item["motion"].as_str().unwrap_or("none").to_string(),
             x,
@@ -789,13 +814,16 @@ fn check_scene_item(
     {
         anyhow::bail!("Grok placed an item outside the play area.");
     }
-    if x < 0.20 && y + height > 0.78 {
+    let corner_x = crate::browse::PLAY_LEFT
+        + 2.0 * (crate::browse::PLAY_RIGHT - crate::browse::PLAY_LEFT) / crate::grid::COLS;
+    let corner_y = crate::browse::PLAY_TOP
+        + 6.0 * (crate::browse::PLAY_BOTTOM - crate::browse::PLAY_TOP) / crate::grid::ROWS;
+    if x < corner_x && y + height > corner_y {
         anyhow::bail!("Grok placed an item over Olu's corner.");
     }
     for other in placed {
-        let gap = 0.012;
-        let overlap_x = x < other.x + other.width + gap && other.x < x + width + gap;
-        let overlap_y = y < other.y + other.height + gap && other.y < y + height + gap;
+        let overlap_x = x < other.x + other.width && other.x < x + width;
+        let overlap_y = y < other.y + other.height && other.y < y + height;
         if overlap_x && overlap_y {
             anyhow::bail!("Grok placed items too close together.");
         }
@@ -816,9 +844,8 @@ fn check_place(x: f32, y: f32, width: f32, placed: &[crate::browse::Article]) ->
         anyhow::bail!("Grok placed an item over Olu's corner.");
     }
     for other in placed {
-        let overlap_x = x < other.x + other.width + crate::browse::PLAY_GAP
-            && other.x < x + width + crate::browse::PLAY_GAP;
-        let overlap_y = (y - other.y).abs() < 0.22;
+        let overlap_x = x < other.x + other.width && other.x < x + width;
+        let overlap_y = y < other.y + 0.18 && other.y < y + 0.18;
         if overlap_x && overlap_y {
             anyhow::bail!("Grok placed items too close together.");
         }

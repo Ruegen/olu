@@ -51,6 +51,8 @@ fn wants_display(text: &str) -> bool {
         || lower.contains(" on screen")
         || lower.contains("weather")
         || lower.contains("forecast")
+        || lower.contains("diagram")
+        || lower.contains("chart")
 }
 
 fn normalize(text: &str) -> String {
@@ -86,6 +88,10 @@ mod tests {
         assert!(matches!(parse("draw a map of the coast"), Intent::Scene(_)));
         assert!(matches!(
             parse("show the recipe steps"),
+            Intent::Scene(_)
+        ));
+        assert!(matches!(
+            parse("make a diagram of rainfall"),
             Intent::Scene(_)
         ));
         assert!(matches!(parse("tell me a joke"), Intent::Talk(_)));

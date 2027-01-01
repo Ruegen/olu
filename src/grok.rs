@@ -129,9 +129,13 @@ fn local_reply(prompt: &str) -> Result<String> {
 
 /// Ask Grok what to show in the play area and where. The display is not a fixed layout.
 pub fn choose_scene(request: &str) -> Result<String> {
+    let place_rule = weather_place_rule(request);
+    let _ = crate::grid::tool_json();
     let prompt = format!(
-         "The screen is a playground. You choose what to show and where, within the rules. Reply with JSON only, no markdown.\n\
+         "Place a display on Olu's grid. Read /run/user/1000/olu/grid.json once. Do not search the repo. Reply with JSON only.\n\
+         {place_rule}\
          Rules:\n\
+         - Place each item on the grid with col, row, col_span, and row_span.\n\
          - Use the play area: x 0.04 to 0.96, y 0.14 to 0.92. Keep y at least 0.14.\n\
          - Do not overlap items. Leave a little space between separate groups. Marks that belong together may sit near each other.\n\
          - Do not cover the lower-left corner where Olu sits small.\n\
@@ -139,14 +143,38 @@ pub fn choose_scene(request: &str) -> Result<String> {
          - You may use any kind name. Include text, an image path, or a shape when that helps. You may set motion to drift or none.\n\
          - Small marks are allowed, down to about 0.02 of the screen, as long as each item stays inside the play area.\n\
          - Do not use a fixed layout for any subject. Invent the display that best conveys the answer.\n\
+         - News articles are separate pieces. One subject, such as weather, is one organized display: keep related facts together and aligned. Do not scatter one subject like news articles.\n\
          - If you need current facts, use web search. Do not run shell commands.\n\
          - Reply with the JSON object only. Do not write any sentence before or after it.\n\
-         JSON shape: {{\"items\":[{{\"kind\":\"text\",\"text\":\"Monday 24\",\"shape\":\"\",\"image\":\"\",\"motion\":\"none\",\"x\":0.10,\"y\":0.22,\"width\":0.16,\"height\":0.10}}]}}\n\
+         {place_rule}\
+         - Shapes the screen can draw: circle, rect, line, cloud, drop, sun, moon. Use an image path when a picture should show.\n\
+         - For a diagram, make your own SVG. Put the SVG markup in the image field, or a path to an SVG file. Theme colors are optional for an imported diagram. That is not a hard rule.\n\
+         - Finish the diagram in this reply. If a lookup takes too long, draw a short labeled example instead of stopping without JSON.\n\
+         JSON shape: {{\"items\":[{{\"kind\":\"text\",\"text\":\"Monday 24\",\"shape\":\"\",\"image\":\"\",\"motion\":\"none\",\"col\":1,\"row\":1,\"col_span\":3,\"row_span\":1}}]}}\n\
          Request: {request}"
     );
     let reply = scene_reply(&prompt)?;
     note_route("grok-4.7 scene");
     Ok(reply)
+}
+
+fn weather_place_rule(request: &str) -> String {
+    let lower = request.to_ascii_lowercase();
+    if !lower.contains("weather")
+        && !lower.contains("forecast")
+        && !lower.contains("rain")
+    {
+        return String::new();
+    }
+    let place = crate::place::computer_place();
+    let _ = std::fs::write(crate::paths::runtime_dir().join("place"), &place);
+    if place == "unknown" {
+        "The place for this computer is unknown. Say the place is unknown. Do not invent a place from the username, home path, or hostname.\n".into()
+    } else {
+        format!(
+            "The place for this computer is {place}. Use that place. Do not choose a place from the username, home path, or hostname.\n"
+        )
+    }
 }
 
 /// Ask Grok where a reply or other text should sit in the play area.
@@ -168,19 +196,23 @@ pub fn choose_text_place(text: &str) -> Result<String> {
 
 /// Ask Grok which articles to show and where they go. The caller checks the rules.
 pub fn choose_article_layout(articles: &[crate::browse::Article]) -> Result<String> {
+    let _ = crate::grid::tool_json();
     let mut prompt = String::from(
-        "You are placing items in Olu's play area. The play area is the open screen. You decide the places. After you inspect the images, reply with JSON only, no markdown and no other sentences.\n\
-         Rules:\n\
-         - Choose 3 or 4 articles from the list, by index.\n\
-         - Place each one yourself with x, y, and width as fractions of the screen, from 0 to 1.\n\
+        "Place articles on Olu's grid. Read /run/user/1000/olu/grid.json once. Open each image file. Do not search the repo. Reply with JSON only.\n\
+         Rules:\n",
+    );
+    prompt.push_str(
+        "- Choose 3 or 4 articles from the list, by index.\n\
+         - Place each one on the grid with col, row, col_span, and row_span.\n\
+         - An article with an image should span enough cells for the picture to stay clear.\n\
          - Keep y at least 0.14 so nothing sits against the top marks.\n\
          - Keep every item inside x 0.04 to 0.96 and y 0.14 to 0.92.\n\
          - Leave clear space between items. Do not overlap them.\n\
          - Do not place an item over the lower-left corner, where Olu sits small: x under 0.20 and y over 0.78.\n\
          - image_side is left or right: the corner of the text where the image sits. Text wraps beside the image and continues under it.\n\
-         - Open each image file and judge it. If an image is unworthy or too blurry, set use_image to false and show that article as text only.\n\
-         - Prefer articles whose images are worth showing.\n\
-         JSON shape: {\"articles\":[{\"index\":0,\"x\":0.08,\"y\":0.20,\"width\":0.40,\"image_side\":\"left\",\"use_image\":true}]}\n\
+         - Open each image file and judge it. If an image is unworthy or too blurry, set use_image to false and still show that article as text.\n\
+         - Do not leave an article out because its image is bad. Leave out the image only.\n\
+         JSON shape: {\"articles\":[{\"index\":0,\"col\":0,\"row\":0,\"col_span\":6,\"row_span\":3,\"image_side\":\"left\",\"use_image\":true}]}\n\
          Articles:\n",
     );
     for (index, article) in articles.iter().enumerate() {
@@ -200,18 +232,19 @@ pub fn choose_article_layout(articles: &[crate::browse::Article]) -> Result<Stri
 }
 
 fn scene_reply(prompt: &str) -> Result<String> {
+    let started = Instant::now();
     let out = Command::new("grok")
         .args([
             "-m",
             REASONING_MODEL,
             "--reasoning-effort",
-            "high",
+            "low",
             "-p",
             prompt,
             "--output-format",
             "plain",
             "--max-turns",
-            "20",
+            "8",
             "--permission-mode",
             "dontAsk",
             "--no-memory",
@@ -227,23 +260,28 @@ fn scene_reply(prompt: &str) -> Result<String> {
     if text.is_empty() {
         anyhow::bail!("grok returned no text");
     }
+    let _ = std::fs::write(
+        crate::paths::runtime_dir().join("place-ms"),
+        started.elapsed().as_millis().to_string(),
+    );
     Ok(text)
 }
 
 fn reasoning_with_tools(prompt: &str) -> Result<String> {
+    let started = Instant::now();
     let out = Command::new("grok")
         .args([
             "-m",
             REASONING_MODEL,
             "--reasoning-effort",
-            "high",
+            "low",
             "-p",
             prompt,
             "--disable-web-search",
             "--output-format",
             "plain",
             "--max-turns",
-            "20",
+            "8",
             "--permission-mode",
             "dontAsk",
             "--no-memory",
@@ -259,6 +297,10 @@ fn reasoning_with_tools(prompt: &str) -> Result<String> {
     if text.is_empty() {
         anyhow::bail!("grok returned no text");
     }
+    let _ = std::fs::write(
+        crate::paths::runtime_dir().join("place-ms"),
+        started.elapsed().as_millis().to_string(),
+    );
     Ok(text)
 }
 
