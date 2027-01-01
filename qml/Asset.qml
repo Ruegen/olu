@@ -85,6 +85,14 @@ Window {
         xhr.send()
     }
 
+    function markFade(kind) {
+        if (!root.endpoint || !root.specName)
+            return
+        const xhr = new XMLHttpRequest()
+        xhr.open("POST", root.endpoint + "/fade-done")
+        xhr.send(root.specName + " " + kind)
+    }
+
     function applySpec(next) {
         const previous = root.shownImage
         root.spec = next
@@ -138,6 +146,11 @@ Window {
         fadeIn.start()
     }
 
+    onEndpointChanged: {
+        if (root.endpoint && root.fade > 0.99)
+            root.markFade("in")
+    }
+
     Timer {
         id: specRetry
         interval: 400
@@ -153,6 +166,7 @@ Window {
         to: 1
         duration: 420
         easing.type: Easing.OutCubic
+        onFinished: root.markFade("in")
     }
 
     SequentialAnimation {
@@ -165,6 +179,7 @@ Window {
     SequentialAnimation {
         id: fadeOutToGone
         NumberAnimation { target: root; property: "fade"; to: 0; duration: 360; easing.type: Easing.InCubic }
+        ScriptAction { script: root.markFade("out") }
         ScriptAction { script: Qt.quit() }
     }
 

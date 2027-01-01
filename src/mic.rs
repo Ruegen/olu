@@ -2,9 +2,93 @@ use anyhow::{Context, Result};
 use std::io::{Read, Write};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, SyncSender};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::time::{Duration, Instant};
+
+struct DeviceGate {
+    generation: AtomicU64,
+    lock: Mutex<()>,
+    cv: Condvar,
+}
+
+static DEVICES: DeviceGate = DeviceGate {
+    generation: AtomicU64::new(0),
+    lock: Mutex::new(()),
+    cv: Condvar::new(),
+};
+static WATCH: OnceLock<()> = OnceLock::new();
+
+/// PipeWire reports plug, unplug, and sink sleep. Listeners wait for that, instead of asking again.
+pub fn start_device_watch() {
+    WATCH.get_or_init(|| {
+        std::thread::spawn(device_watch_loop);
+    });
+}
+
+pub fn device_gen() -> u64 {
+    DEVICES.generation.load(Ordering::SeqCst)
+}
+
+pub fn wait_device_change(seen: u64) {
+    let guard = DEVICES.lock.lock().expect("devices");
+    if DEVICES.generation.load(Ordering::SeqCst) != seen {
+        return;
+    }
+    drop(DEVICES.cv.wait(guard).expect("devices"));
+}
+
+pub fn note_stop_wake() {
+    note_device_change();
+}
+
+fn note_device_change() {
+    DEVICES.generation.fetch_add(1, Ordering::SeqCst);
+    let _guard = DEVICES.lock.lock().expect("devices");
+    DEVICES.cv.notify_all();
+}
+
+fn device_watch_loop() {
+    die_with_parent();
+    loop {
+        let mut command = Command::new("pactl");
+        command
+            .arg("subscribe")
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null());
+        unsafe {
+            std::os::unix::process::CommandExt::pre_exec(&mut command, || {
+                die_with_parent();
+                Ok(())
+            });
+        }
+        let mut child = match command.spawn()
+        {
+            Ok(child) => child,
+            Err(_) => {
+                std::thread::park();
+                continue;
+            }
+        };
+        let Some(stdout) = child.stdout.take() else {
+            let _ = child.kill();
+            continue;
+        };
+        let reader = std::io::BufReader::new(stdout);
+        for line in std::io::BufRead::lines(reader) {
+            let Ok(line) = line else {
+                break;
+            };
+            if line.contains(" on source ") || line.contains(" on sink ") || line.contains(" on card ")
+            {
+                note_device_change();
+            }
+        }
+        let _ = child.wait();
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Source {
@@ -157,12 +241,12 @@ pub fn write_meter(live: bool, level: f32) {
     let shown = (level.clamp(0.0, 1.0) * 24.0).round() / 24.0;
     let body = format!("{} {:.3}\n", if live { 1 } else { 0 }, shown);
     let tmp = runtime.join("mic-level.tmp");
+    let previous = std::fs::read_to_string(runtime.join("mic-level")).unwrap_or_default();
+    if previous == body {
+        return;
+    }
     if std::fs::write(&tmp, &body).is_ok() {
-        let previous = std::fs::read_to_string(runtime.join("mic-level")).unwrap_or_default();
         let _ = std::fs::rename(&tmp, runtime.join("mic-level"));
-        if previous != body {
-            crate::watch::bump_mic();
-        }
     }
 }
 
@@ -243,9 +327,11 @@ pub fn meter_loop() -> Result<()> {
     let writer_monitor = monitor_clients.clone();
     std::thread::spawn(move || pcm_writer(monitor_rx, writer_monitor));
 
+    start_device_watch();
     let mut known = capture_sources().unwrap_or_default();
     let mut active = preferred(&known, &[]);
     loop {
+        let seen = device_gen();
         let sources = capture_sources().unwrap_or_default();
         if let Some(next) = preferred(&sources, &known) {
             active = Some(next);
@@ -254,13 +340,15 @@ pub fn meter_loop() -> Result<()> {
         let live = external_present(&sources);
         let Some(device) = active.clone() else {
             write_meter(false, 0.0);
-            std::thread::sleep(Duration::from_millis(200));
+            wait_device_change(seen);
             continue;
         };
         let _ = std::fs::write(runtime.join("mic"), &device);
         if let Err(_err) = meter_once(&device, live, &known, &pcm_tx, &monitor_tx) {
             write_meter(live, 0.0);
-            std::thread::sleep(Duration::from_millis(200));
+            if device_gen() == seen {
+                wait_device_change(seen);
+            }
         }
     }
 }
@@ -304,10 +392,11 @@ fn meter_once(
     let mut child = start(device)?;
     let mut monitor = start_monitor().ok();
     let mut mix = crate::playback::Mix::new();
-    let mut checked = Instant::now();
+    let mut seen = device_gen();
     loop {
-        // Device checks stay off the 30 ms bar path so pactl cannot freeze the meter.
-        if checked.elapsed() >= Duration::from_secs(2) {
+        // A plug or unplug is a PipeWire event. The bar path does not ask pactl.
+        if device_gen() != seen {
+            seen = device_gen();
             let sources = capture_sources().unwrap_or_default();
             if preferred(&sources, known).as_deref() != Some(device) {
                 let _ = child.kill();
@@ -318,7 +407,6 @@ fn meter_once(
                 }
                 return Ok(());
             }
-            checked = Instant::now();
         }
         // 30 ms frames keep the bars in time with speech, including while Olu is busy.
         let samples = match read_chunk(&mut child, 480) {

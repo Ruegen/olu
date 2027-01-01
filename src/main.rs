@@ -241,13 +241,27 @@ fn remove_old_browser_profiles() {
 
 fn close_running_desktop() -> bool {
     let runtime = paths::runtime_dir();
-    let Ok(pid_text) = std::fs::read_to_string(runtime.join("desktop-pid")) else {
+    let pid = std::fs::read_to_string(runtime.join("desktop-pid"))
+        .ok()
+        .and_then(|text| text.trim().parse::<i32>().ok())
+        .filter(|pid| *pid > 1 && std::path::Path::new(&format!("/proc/{pid}")).exists())
+        .or_else(live_talk_pid);
+    let Some(pid) = pid else {
         return false;
     };
-    let Ok(pid) = pid_text.trim().parse::<i32>() else {
-        return false;
-    };
-    if pid <= 1 || !std::path::Path::new(&format!("/proc/{pid}")).exists() {
+    let exe = std::fs::read_link(format!("/proc/{pid}/exe")).unwrap_or_default();
+    let cmd = std::fs::read_to_string(format!("/proc/{pid}/cmdline")).unwrap_or_default();
+    let exe_name = exe
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("")
+        .trim_end_matches(" (deleted)");
+    let arg0 = cmd.split('\0').next().unwrap_or("");
+    let arg_name = std::path::Path::new(arg0)
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("");
+    if (exe_name != "olu" && arg_name != "olu") || !cmd.contains("toggle") {
         return false;
     }
     let previous = workspace::return_workspace().or_else(|| {
@@ -261,7 +275,11 @@ fn close_running_desktop() -> bool {
     let _ = Command::new("hyprctl")
         .args(["dispatch", "hl.dsp.window.close({ window = \"title:olu-omi\" })"])
         .status();
-    let _ = Command::new("kill").args(["-TERM", &pid.to_string()]).status();
+    let _ = std::fs::write(runtime.join("quit"), "1");
+    if !wait_pid_exit(pid, Duration::from_secs(4)) {
+        let _ = Command::new("kill").args(["-TERM", &pid.to_string()]).status();
+        let _ = wait_pid_exit(pid, Duration::from_secs(4));
+    }
     if let Some(prev) = previous {
         let _ = workspace::focus(prev);
     }
@@ -269,6 +287,8 @@ fn close_running_desktop() -> bool {
 }
 
 fn desktop() -> Result<()> {
+    block_quit_signals();
+    watch_quit_signal();
     if let Ok(previous) = workspace::active_workspace() {
         workspace::remember_return(previous);
         let _ = std::fs::write(paths::runtime_dir().join("return-workspace"), previous.to_string());
@@ -279,6 +299,13 @@ fn desktop() -> Result<()> {
     let talk = workspace::last_workspace()?;
     workspace::remember(talk);
     workspace::focus(talk)?;
+    // Focusing Olu can free the empty desktop the user was on, so the last slot is chosen again.
+    if let Ok(again) = workspace::last_workspace() {
+        if again != talk {
+            workspace::remember(again);
+            let _ = workspace::focus(again);
+        }
+    }
     let _ = std::fs::remove_file(paths::runtime_dir().join("quit"));
     let _ = std::fs::write(paths::runtime_dir().join("desktop-pid"), std::process::id().to_string());
     remove_old_browser_profiles();
@@ -291,18 +318,45 @@ fn desktop() -> Result<()> {
         .stderr(Stdio::null())
         .spawn()?;
     let session: Shared = Arc::new(Session::new(theme::Theme::load()));
-    let listener = TcpListener::bind("127.0.0.1:0")?;
-    let port = listener.local_addr()?.port();
+    let started = (|| -> Result<(TcpListener, u16)> {
+        let listener = TcpListener::bind("127.0.0.1:0")?;
+        let port = listener.local_addr()?.port();
+        Ok((listener, port))
+    })();
+    let (listener, port) = match started {
+        Ok(ready) => ready,
+        Err(err) => {
+            stop_partial(&mut meter, speakers.as_ref(), None, None);
+            return Err(err);
+        }
+    };
     let runtime = paths::runtime_dir();
-    std::fs::create_dir_all(&runtime)?;
-    std::fs::write(runtime.join("endpoint"), format!("http://127.0.0.1:{port}"))?;
-    std::fs::write(runtime.join("desktop-live"), "1")?;
-    hypr::start()?;
+    if let Err(err) = std::fs::create_dir_all(&runtime)
+        .and_then(|_| std::fs::write(runtime.join("endpoint"), format!("http://127.0.0.1:{port}")))
+        .and_then(|_| std::fs::write(runtime.join("desktop-live"), "1"))
+    {
+        stop_partial(&mut meter, speakers.as_ref(), None, None);
+        return Err(err.into());
+    }
+    if let Err(err) = hypr::start() {
+        stop_partial(&mut meter, speakers.as_ref(), None, None);
+        return Err(err);
+    }
     watch_theme();
     watch_mic();
     watch::bump_state();
     float::install_rules();
-    let mut omi = float::start_omi()?;
+    let mut omi = match float::start_omi() {
+        Ok(omi) => omi,
+        Err(err) => {
+            let _ = meter.kill();
+            let _ = meter.wait();
+            if let Some(hold) = speakers.as_ref() {
+                hold.stop();
+            }
+            return Err(err);
+        }
+    };
     let (hear_tx, hear_rx) = mpsc::channel::<HearJob>();
     let reply_session = session.clone();
     thread::spawn(move || reply_loop(reply_session, hear_rx));
@@ -330,8 +384,25 @@ fn desktop() -> Result<()> {
         .ok();
     let quit_flag = paths::runtime_dir().join("quit");
     thread::spawn(move || {
+        let dir = quit_flag.parent().map(|dir| dir.to_path_buf());
         while !quit_flag.exists() {
-            thread::park_timeout(Duration::from_millis(200));
+            let Some(dir) = dir.as_ref() else {
+                break;
+            };
+            let status = Command::new("inotifywait")
+                .args([
+                    "-q",
+                    "-e",
+                    "create,close_write,moved_to",
+                    dir.to_str().unwrap_or(""),
+                ])
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status();
+            if status.is_err() {
+                break;
+            }
         }
         let _ = Command::new("hyprctl")
             .args(["dispatch", "hl.dsp.window.close({ window = \"title:Olu\" })"])
@@ -345,15 +416,25 @@ fn desktop() -> Result<()> {
     });
 
     let root = paths::repo_root();
-    let mut child = Command::new("qml6")
+    let mut child = match Command::new("qml6")
         .arg(root.join("qml/Main.qml"))
         .arg("--")
         .arg(paths::runtime_dir())
         .env("QML_XHR_ALLOW_FILE_READ", "1")
         .env("OLU_ROOT", root.display().to_string())
         .stdin(Stdio::null())
-        .spawn()?;
+        .spawn()
+    {
+        Ok(child) => child,
+        Err(err) => {
+            stop_partial(&mut meter, speakers.as_ref(), Some(&mut omi), inhibit.as_mut());
+            return Err(err.into());
+        }
+    };
     let _ = child.wait();
+    if let Some(prev) = workspace::return_workspace() {
+        let _ = workspace::focus(prev);
+    }
     let _ = omi.kill();
     let _ = omi.wait();
     crate::youtube_view::stop();
@@ -408,9 +489,11 @@ fn listen(session: Shared, hear_tx: mpsc::Sender<HearJob>) {
         return;
     };
     let speaking = session.player.speaking_flag();
+    mic::start_device_watch();
     let mut known = mic::capture_sources().unwrap_or_default();
     let mut active = mic::preferred(&known, &[]);
     loop {
+        let seen = mic::device_gen();
         let sources = mic::capture_sources().unwrap_or_default();
         if let Some(next) = mic::preferred(&sources, &known) {
             if active.as_deref() != Some(next.as_str()) {
@@ -421,12 +504,14 @@ fn listen(session: Shared, hear_tx: mpsc::Sender<HearJob>) {
         // The corner icon means the external mic is unplugged. An onboard input does not count.
         session.set_mic_live(mic::external_present(&sources));
         let Some(device) = active.clone() else {
-            thread::sleep(Duration::from_secs(1));
+            mic::wait_device_change(seen);
             continue;
         };
         let _ = std::fs::write(paths::runtime_dir().join("mic"), &device);
         if let Err(_err) = listen_once(&session, &recognizer, &device, &speaking, &hear_tx, &known) {
-            thread::sleep(Duration::from_millis(400));
+            if mic::device_gen() == seen {
+                mic::wait_device_change(seen);
+            }
         }
     }
 }
@@ -446,7 +531,7 @@ fn listen_once(
     let mut playback_tail = playback::PlaybackTail::new();
     let mut playback_turn = String::new();
     let mut was_speaking = false;
-    let mut checked_sources = Instant::now();
+    let mut seen_devices = mic::device_gen();
     let mut turn = String::new();
     let mut last_voice = Instant::now();
     let mut heard_voice = false;
@@ -454,13 +539,13 @@ fn listen_once(
     const END_SILENCE: Duration = Duration::from_millis(1200);
     session.set_mode("listening");
     loop {
-        if checked_sources.elapsed() >= Duration::from_millis(500) {
+        if mic::device_gen() != seen_devices {
+            seen_devices = mic::device_gen();
             let sources = mic::capture_sources().unwrap_or_default();
             session.set_mic_live(mic::external_present(&sources));
             if mic::preferred(&sources, known).as_deref() != Some(device) {
                 return Ok(());
             }
-            checked_sources = Instant::now();
         }
         let chunk = mic::read_pcm(&mut pcm, 1600)?;
         let played = match monitor.as_mut() {
@@ -690,12 +775,168 @@ fn watch_theme() {
     });
 }
 
+fn stop_partial(
+    meter: &mut std::process::Child,
+    speakers: Option<&player::SpeakerHold>,
+    omi: Option<&mut std::process::Child>,
+    inhibit: Option<&mut std::process::Child>,
+) {
+    if let Some(omi) = omi {
+        let _ = omi.kill();
+        let _ = omi.wait();
+    }
+    crate::youtube_view::stop();
+    crate::float::clear();
+    crate::float::clear_rules();
+    let _ = std::fs::remove_file(paths::runtime_dir().join("desktop-live"));
+    let _ = std::fs::remove_file(paths::runtime_dir().join("desktop-pid"));
+    let _ = meter.kill();
+    let _ = meter.wait();
+    if let Some(inhibit) = inhibit {
+        let _ = inhibit.kill();
+        let _ = inhibit.wait();
+    }
+    if let Some(hold) = speakers {
+        hold.stop();
+    }
+}
+
+fn live_talk_pid() -> Option<i32> {
+    let live = paths::runtime_dir().join("desktop-live").exists();
+    let window = hypr_has_olu_window();
+    if !live && !window {
+        return None;
+    }
+    let me = std::process::id() as i32;
+    let parent = parent_pid(me);
+    let entries = std::fs::read_dir("/proc").ok()?;
+    for entry in entries.flatten() {
+        let Ok(pid) = entry.file_name().to_string_lossy().parse::<i32>() else {
+            continue;
+        };
+        // The runtime re-exec leaves a parent `olu toggle` waiting on this process.
+        if pid == me || pid == parent || pid <= 1 {
+            continue;
+        }
+        let cmd = std::fs::read_to_string(format!("/proc/{pid}/cmdline")).unwrap_or_default();
+        let arg0 = cmd.split('\0').next().unwrap_or("");
+        let arg_name = std::path::Path::new(arg0)
+            .file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or("");
+        if arg_name == "olu" && cmd.contains("toggle") {
+            return Some(pid);
+        }
+    }
+    None
+}
+
+fn parent_pid(pid: i32) -> i32 {
+    let Ok(status) = std::fs::read_to_string(format!("/proc/{pid}/status")) else {
+        return 0;
+    };
+    status
+        .lines()
+        .find_map(|line| line.strip_prefix("PPid:"))
+        .and_then(|text| text.trim().parse().ok())
+        .unwrap_or(0)
+}
+
+fn hypr_has_olu_window() -> bool {
+    let Ok(out) = Command::new("hyprctl").args(["clients", "-j"]).output() else {
+        return false;
+    };
+    let Ok(clients) = serde_json::from_slice::<serde_json::Value>(&out.stdout) else {
+        return false;
+    };
+    clients.as_array().into_iter().flatten().any(|client| {
+        let title = client["title"].as_str().unwrap_or("");
+        title == "Olu" || title == "olu-omi" || title.contains("olu-asset")
+    })
+}
+
+fn wait_pid_exit(pid: i32, timeout: Duration) -> bool {
+    let fd = unsafe { pidfd_open(pid, 0) };
+    if fd < 0 {
+        return !std::path::Path::new(&format!("/proc/{pid}")).exists();
+    }
+    let mut poll = PollFd {
+        fd,
+        events: 1,
+        revents: 0,
+    };
+    let ms = timeout.as_millis().min(i32::MAX as u128) as i32;
+    let ready = unsafe { libc_poll(&mut poll, 1, ms) };
+    unsafe {
+        libc_close(fd);
+    }
+    ready > 0 || !std::path::Path::new(&format!("/proc/{pid}")).exists()
+}
+
+#[repr(C)]
+struct PollFd {
+    fd: i32,
+    events: i16,
+    revents: i16,
+}
+
+#[repr(C)]
+struct SigSet {
+    bits: [u64; 16],
+}
+
+fn block_quit_signals() {
+    unsafe {
+        let mut set = SigSet { bits: [0; 16] };
+        sigemptyset(&mut set);
+        sigaddset(&mut set, 2);
+        sigaddset(&mut set, 15);
+        pthread_sigmask(0, &set, std::ptr::null_mut());
+    }
+}
+
+fn watch_quit_signal() {
+    thread::spawn(|| {
+        unsafe {
+            let mut set = SigSet { bits: [0; 16] };
+            sigemptyset(&mut set);
+            sigaddset(&mut set, 2);
+            sigaddset(&mut set, 15);
+            let mut caught = 0;
+            if sigwait(&set, &mut caught) == 0 {
+                let _ = std::fs::write(paths::runtime_dir().join("quit"), "1");
+                let _ = Command::new("hyprctl")
+                    .args(["dispatch", "hl.dsp.window.close({ window = \"title:Olu\" })"])
+                    .status();
+            }
+        }
+    });
+}
+
+unsafe extern "C" {
+    fn pidfd_open(pid: i32, flags: u32) -> i32;
+    #[link_name = "poll"]
+    fn libc_poll(fds: *mut PollFd, nfds: u64, timeout: i32) -> i32;
+    #[link_name = "close"]
+    fn libc_close(fd: i32) -> i32;
+    fn sigemptyset(set: *mut SigSet) -> i32;
+    fn sigaddset(set: *mut SigSet, sig: i32) -> i32;
+    fn pthread_sigmask(how: i32, set: *const SigSet, old: *mut SigSet) -> i32;
+    fn sigwait(set: *const SigSet, sig: *mut i32) -> i32;
+}
+
 fn idle_watch(session: Shared) {
-    let quiet = idle_seconds();
-    let mut silent_for = 0u64;
+    let quiet = Duration::from_secs(idle_seconds());
     loop {
-        thread::sleep(Duration::from_secs(1));
-        silent_for = session.idle_tick(silent_for, quiet);
+        let seen = watch::state_seq();
+        match session.idle_wait(quiet) {
+            Some(left) => {
+                let _ = watch::wait_state_for(seen, left);
+            }
+            None => {
+                let _ = watch::wait_state(seen);
+            }
+        }
     }
 }
 
@@ -818,9 +1059,7 @@ fn handle_http(
             .parse::<i64>()
             .unwrap_or(0);
         if (1..=10).contains(&slot) {
-            if let Ok(id) = workspace::workspace_for_slot(slot) {
-                let _ = workspace::focus(id);
-            }
+            let _ = workspace::focus_slot(slot);
         }
         ("200 OK", "ok".into())
     } else if req.starts_with("POST /omi-place") {
@@ -832,6 +1071,14 @@ fn handle_http(
                 float::follow_omi();
                 watch::bump_omi();
             }
+        }
+        ("200 OK", "ok".into())
+    } else if req.starts_with("POST /fade-done") {
+        let body = req.split("\r\n\r\n").nth(1).unwrap_or("").trim();
+        let name = body.split_whitespace().next().unwrap_or("");
+        if !name.is_empty() && name.chars().all(|ch| ch.is_ascii_alphanumeric() || ch == '-') {
+            let path = float::fade_done_file(name);
+            let _ = std::fs::write(path, body);
         }
         ("200 OK", "ok".into())
     } else if req.starts_with("POST /password") {
