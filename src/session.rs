@@ -1102,24 +1102,35 @@ fn parse_scene(raw: &str) -> anyhow::Result<Vec<crate::browse::SceneItem>> {
             sized_image_rect(item)
         };
         let (x, y, width, height) = fit_piece(x, y, width, height)?;
-        check_scene_item(x, y, width, height, &scene)?;
-        if item_is_image(item) {
+        let kind = item["kind"].as_str().unwrap_or("text").to_string();
+        let text = item["text"].as_str().unwrap_or("").to_string();
+        let shape = item["shape"].as_str().unwrap_or("").to_string();
+        let image = scene_image(item["image"].as_str().unwrap_or(""), scene.len());
+        check_scene_item(x, y, width, height, &kind, &text, &image, &shape, &scene)?;
+        if item_is_image(item) && !crate::browse::piece_is_chart_image(&kind, &image) {
             check_image_size(width, height)?;
         }
-        let kind = item["kind"].as_str().unwrap_or("text").to_string();
-        let image = scene_image(item["image"].as_str().unwrap_or(""), scene.len());
+        let z = if crate::browse::piece_is_chart_image(&kind, &image) {
+            1
+        } else if crate::browse::piece_is_text(&kind, &text, &image, &shape)
+            || crate::browse::piece_is_mark(&kind, &shape)
+        {
+            3
+        } else {
+            2
+        };
         scene.push(crate::browse::SceneItem {
             media: crate::browse::piece_is_media(&kind, &image),
             kind,
-            text: item["text"].as_str().unwrap_or("").to_string(),
+            text,
             image,
-            shape: item["shape"].as_str().unwrap_or("").to_string(),
-            motion: item["motion"].as_str().unwrap_or("none").to_string(),
+            shape,
+            motion: crate::browse::known_motion(item["motion"].as_str().unwrap_or("none")).to_string(),
             x,
             y,
             width,
             height,
-            z: 1,
+            z,
         });
     }
     Ok(scene)
@@ -1283,6 +1294,10 @@ fn check_scene_item(
     y: f32,
     width: f32,
     height: f32,
+    kind: &str,
+    text: &str,
+    image: &str,
+    shape: &str,
     placed: &[crate::browse::SceneItem],
 ) -> anyhow::Result<()> {
     check_visible(x, y, width, height)?;
@@ -1295,14 +1310,41 @@ fn check_scene_item(
     {
         anyhow::bail!("Grok placed an item outside the play area.");
     }
+        let chart = crate::browse::piece_is_chart_image(kind, image)
+            || crate::browse::piece_is_mark(kind, shape);
+    let text_piece = crate::browse::piece_is_text(kind, text, image, shape);
     for other in placed {
         let overlap_x = x < other.x + other.width && other.x < x + width;
         let overlap_y = y < other.y + other.height && other.y < y + height;
+        let other_chart = crate::browse::piece_is_chart_image(&other.kind, &other.image)
+            || crate::browse::piece_is_mark(&other.kind, &other.shape);
         if overlap_x && overlap_y {
+            // A chart, and the labels or marks that belong on it, may share space.
+            if chart || other_chart {
+                continue;
+            }
             anyhow::bail!("Grok placed items too close together.");
+        }
+        let other_text =
+            crate::browse::piece_is_text(&other.kind, &other.text, &other.image, &other.shape);
+        if text_piece && other_text && text_gap_too_small(x, y, width, height, other) {
+            anyhow::bail!("Text needs more space to stay readable.");
         }
     }
     Ok(())
+}
+
+fn text_gap_too_small(
+    x: f32,
+    y: f32,
+    width: f32,
+    height: f32,
+    other: &crate::browse::SceneItem,
+) -> bool {
+    let gap = 0.018;
+    let apart_x = x + width + gap <= other.x || other.x + other.width + gap <= x;
+    let apart_y = y + height + gap <= other.y || other.y + other.height + gap <= y;
+    !apart_x && !apart_y
 }
 
 fn article_height(width: f32) -> f32 {
@@ -1623,6 +1665,34 @@ mod tests {
             previous,
             "settings test left the microphone choice changed"
         );
+    }
+
+    #[test]
+    fn a_chart_label_may_sit_on_the_chart_and_text_keeps_a_gap() {
+        let chart = super::parse_scene(
+            r#"{"items":[
+                {"kind":"image","image":"<svg xmlns='http://www.w3.org/2000/svg' width='40' height='20'><rect width='40' height='20' fill='#d6b779'/></svg>","col":0,"row":0,"col_span":12,"row_span":6},
+                {"kind":"text","text":"March","col":4,"row":2,"col_span":2,"row_span":1},
+                {"kind":"shape","shape":"rect","motion":"pulse","col":6,"row":1,"col_span":1,"row_span":4}
+            ]}"#,
+        )
+        .expect("chart label may overlap the chart");
+        assert_eq!(chart.len(), 3);
+        assert_eq!(chart[2].motion, "pulse");
+        let spaced = super::parse_scene(
+            r#"{"items":[
+                {"kind":"text","text":"Monday","col":2,"row":0,"col_span":3,"row_span":1},
+                {"kind":"text","text":"Tuesday","col":2,"row":2,"col_span":3,"row_span":1}
+            ]}"#,
+        );
+        assert!(spaced.is_ok(), "spaced text should place: {spaced:?}");
+        let tight = super::parse_scene(
+            r#"{"items":[
+                {"kind":"text","text":"Monday","col":2,"row":0,"col_span":3,"row_span":1},
+                {"kind":"text","text":"Tuesday","col":2,"row":1,"col_span":3,"row_span":1}
+            ]}"#,
+        );
+        assert!(tight.is_err(), "touching text should be refused");
     }
 
     #[test]

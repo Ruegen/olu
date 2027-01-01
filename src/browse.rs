@@ -61,6 +61,49 @@ pub fn piece_is_media(kind: &str, image: &str) -> bool {
     )
 }
 
+/// Charts and diagrams may sit over other pieces so labels and marks can land on the drawing.
+pub fn piece_is_chart(kind: &str) -> bool {
+    piece_is_chart_image(kind, "")
+}
+
+pub fn piece_is_chart_image(kind: &str, image: &str) -> bool {
+    if matches!(
+        kind.trim().to_ascii_lowercase().as_str(),
+        "chart" | "graph" | "diagram" | "plot" | "svg"
+    ) {
+        return true;
+    }
+    let image = image.trim();
+    image.contains("<svg") || image.to_ascii_lowercase().ends_with(".svg")
+}
+
+pub fn piece_is_mark(kind: &str, shape: &str) -> bool {
+    !shape.trim().is_empty()
+        || matches!(
+            kind.trim().to_ascii_lowercase().as_str(),
+            "shape" | "mark" | "circle" | "rect" | "line" | "cloud" | "drop" | "sun" | "moon"
+        )
+}
+
+pub fn piece_is_text(kind: &str, text: &str, image: &str, shape: &str) -> bool {
+    image.trim().is_empty()
+        && shape.trim().is_empty()
+        && !text.trim().is_empty()
+        && !piece_is_chart(kind)
+        && !piece_is_media(kind, image)
+}
+
+/// Motions a floating window can play. Anything else is treated as none.
+pub fn known_motion(motion: &str) -> &'static str {
+    match motion.trim().to_ascii_lowercase().as_str() {
+        "drift" => "drift",
+        "pulse" => "pulse",
+        "rise" => "rise",
+        "spin" => "spin",
+        _ => "none",
+    }
+}
+
 /// The play area is the open screen below the top marks. Placement inside it is not fixed.
 pub const PLAY_TOP: f32 = 0.14;
 pub const PLAY_BOTTOM: f32 = 0.92;

@@ -154,11 +154,13 @@ pub fn choose_scene(request: &str) -> Result<String> {
          Rules:\n\
          - Place each item on the grid with col, row, col_span, and row_span.\n\
          - Use the play area: x 0.04 to 0.96, y 0.14 to 0.92. Keep y at least 0.14.\n\
-         - Do not overlap items. Leave a little space between separate groups. Marks that belong together may sit near each other.\n\
-         - Do not cover the lower-left corner where Olu sits small.\n\
-         - Keep every piece fully on the screen. Nothing may cover or clip Olu.\n\
+         - Space text so it can be read. Leave at least one empty cell between separate text pieces. Give text enough rows for the words.\n\
+         - Do not overlap ordinary items. A chart or diagram may overlap other pieces, including labels and marks drawn on it.\n\
+         - Do not cover the lower-left corner where Omi sits small.\n\
+         - Keep every piece fully on the screen. Nothing may cover or clip Omi.\n\
          - The playground is not limited to articles, diagrams, or weather. Show whatever the request needs.\n\
-         - You may use any kind name. Include text, an image path, or a shape when that helps. You may set motion to drift or none.\n\
+         - You may use any kind name. Include text, an image path, or a shape when that helps.\n\
+         - Motion on the Olu desktop is none, drift, pulse, rise, or spin. Use drift, pulse, rise, or spin on a chart mark or diagram piece when movement helps. Leave ordinary text still.\n\
          - Small marks are allowed, down to about 0.02 of the screen, as long as each item stays inside the play area.\n\
          - A picture, diagram, or other media piece should fill the open desktop. Leave only the top marks, the Olu icon, and the drop shadow. Do not leave a wide empty margin around the asset.\n\
          - Do not use a fixed layout for any subject. Invent the display that best conveys the answer.\n\
@@ -167,11 +169,11 @@ pub fn choose_scene(request: &str) -> Result<String> {
          - Reply with the JSON object only. Do not write any sentence before or after it.\n\
          {place_rule}\
          - Shapes the screen can draw: circle, rect, line, cloud, drop, sun, moon. Use an image path when a picture should show.\n\
-         - For a diagram, make your own SVG. Put the SVG markup in the image field, or a path to an SVG file. Theme colors are optional for an imported diagram. That is not a hard rule.\n\
+         - For a diagram or chart, make your own SVG. Put the SVG markup in the image field, or a path to an SVG file. Set kind to chart, graph, or diagram. Theme colors are optional for an imported diagram. That is not a hard rule.\n\
          - Each item becomes its own floating Hyprland window over the Olu desktop. Place and resize with col, row, col_span, and row_span. The desktop maps that to the window at once.\n\
          - Windows have no title bar and no border. The desktop adds the drop shadow. Do not ask for a shadow or describe how to draw one.\n\
          - Fade in and fade out are automatic. Say next to carousel photos.\n\
-         - Olu stays fully visible unless the request asked for fullscreen.\n\
+         - Omi stays fully visible unless the request asked for fullscreen.\n\
          - Finish the diagram in this reply. If a lookup takes too long, draw a short labeled example instead of stopping without JSON.\n\
          JSON shape: {{\"items\":[{{\"kind\":\"text\",\"text\":\"Monday 24\",\"shape\":\"\",\"image\":\"\",\"motion\":\"none\",\"col\":1,\"row\":1,\"col_span\":3,\"row_span\":1}}]}}\n\
          Request: {request}"
@@ -228,7 +230,7 @@ pub fn choose_text_place(text: &str) -> Result<String> {
          - x, y, and width are fractions of the screen, from 0 to 1.\n\
          - Keep y at least 0.14 so the text is not against the top marks.\n\
          - Keep the text inside x 0.04 to 0.96 and y 0.14 to 0.92.\n\
-         - Do not cover the lower-left corner where Olu sits.\n\
+         - Do not cover the lower-left corner where Omi sits.\n\
          JSON shape: {{\"x\":0.34,\"y\":0.42,\"width\":0.36}}\n\
          Text: {text}"
     );
@@ -251,7 +253,7 @@ pub fn choose_article_layout(articles: &[crate::browse::Article]) -> Result<Stri
          - Keep y at least 0.14 so nothing sits against the top marks.\n\
          - Keep every item inside x 0.04 to 0.96 and y 0.14 to 0.92.\n\
          - Leave clear space between items. Do not overlap them.\n\
-         - Do not place an item over the lower-left corner, where Olu sits small: x under 0.20 and y over 0.78.\n\
+         - Do not place an item over the lower-left corner, where Omi sits small: x under 0.20 and y over 0.78.\n\
          - image_side is left or right: the corner of the text where the image sits. Text wraps beside the image and continues under it.\n\
          - Open each image file and judge it. If an image is unworthy or too blurry, set use_image to false and still show that article as text.\n\
          - Do not leave an article out because its image is bad. Leave out the image only.\n\

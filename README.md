@@ -1,6 +1,8 @@
 # Olu
 
-Olu is a talk desktop for Omarchy. Switch to it and the ordinary desktop gives way to a quiet theme-colored field with Omi in the center. You speak, and Olu answers out loud.
+Olu is a talk desktop for Omarchy. It is the desktop the agent uses: a quiet theme-colored field on its own workspace, with floating windows for whatever the answer needs.
+
+Omi is the character on that desktop. Omi is who you talk to. The desktop is Olu. The character represents the agent, and shows whether it is listening, thinking, or speaking.
 
 ![Olu talk desktop with Omi in the center](docs/olu.png)
 
@@ -8,11 +10,13 @@ Olu is a talk desktop for Omarchy. Switch to it and the ordinary desktop gives w
 
 Olu uses the last workspace on the focused monitor. The other desktops stay as they are.
 
-Omi sits on the talk screen and shows whether Olu is listening, thinking, or speaking. Speech is recognized on this computer. The recognized text goes to Grok, and Grok's reply is spoken with the Heart voice.
+You speak, and the reply is spoken with the Heart voice. Speech is recognized on this computer. The recognized text goes to Grok.
 
 You do not press Enter. Say stop to interrupt a reply. Say clear to close what is on the screen and return to the empty talk desktop.
 
-When you ask to see something, Olu opens it in a floating window over the talk desktop: photos, a diagram, a chart, or a video. The video plays in its own window. The windows have no title bar and no border. Say next to bring the next photo forward. Olu stays visible in the corner unless you ask for fullscreen.
+When you ask to see something, Olu opens it in a floating window over the talk desktop: photos, a diagram, a chart, or a video. The video plays in its own window. The windows have no title bar and no border. Say next to bring the next photo forward.
+
+Text is spaced so it can be read. A chart or diagram may overlap other pieces, including labels and marks drawn on it. Those marks can drift, pulse, rise, or spin when the movement helps the diagram. Omi stays in its own window above those pieces, in the corner, unless you ask for fullscreen.
 
 Super+Alt+M opens the talk desktop. Super plus the last desktop number does the same.
 
