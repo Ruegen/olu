@@ -2,7 +2,12 @@ use std::process::Command;
 
 pub const COLS: f32 = 12.0;
 pub const ROWS: f32 = 8.0;
-const GUTTER: f32 = 0.12;
+const GUTTER: f32 = 0.06;
+/// Photos and pictures should fill more of the play area than a small cluster.
+pub const IMAGE_MIN_COLS: i64 = 5;
+pub const IMAGE_MIN_ROWS: i64 = 4;
+pub const IMAGE_PREF_COLS: f32 = 7.0;
+pub const IMAGE_PREF_ROWS: f32 = 5.0;
 
 #[derive(Debug, Clone)]
 pub struct Screen {
@@ -73,15 +78,20 @@ pub fn tool_json() -> String {
             "bottom": crate::browse::PLAY_BOTTOM
         },
         "reserved_for_olu": {"cols": [0, 1], "rows": [6, 7]},
-        "gutter": "leave one spare fraction of a cell inside each span",
-        "image_min_span": [3, 2],
+        "gutter": "leave a thin spare fraction of a cell inside each span",
+        "image_min_span": [IMAGE_MIN_COLS, IMAGE_MIN_ROWS],
+        "image_span": [IMAGE_PREF_COLS as i32, IMAGE_PREF_ROWS as i32],
+        "image_max_span": [COLS as i32, ROWS as i32],
         "text_span": [3, 1],
         "free": "all cells except reserved_for_olu, until you place an item",
         "place_with": ["col", "row", "col_span", "row_span"],
         "rules": [
-            "images and icons need at least 3 columns by 2 rows",
+            "images and pictures need at least 5 columns by 4 rows",
+            "prefer about 7 columns by 5 rows for a photo or a standalone picture",
+            "a photo or picture may use most of the play area, up to the full grid, as long as it stays fully visible and clear of Olu",
+            "do not keep photos or pictures in a small cluster in the middle of the screen",
             "text needs at least 2 columns by 1 row",
-            "do not overlap",
+            "do not overlap, except photos in a stack",
             "keep one gutter between separate items",
             "do not use reserved_for_olu",
             "news and articles are separate pieces: give each article its own space",
@@ -133,7 +143,9 @@ pub fn check_placement(raw: &str) -> String {
         }
         let image = item["image"].as_str().unwrap_or("");
         let kind = item["kind"].as_str().unwrap_or("");
-        if (!image.is_empty() || kind == "image") && (col_span < 3 || row_span < 2) {
+        if (!image.is_empty() || kind == "image")
+            && (col_span < IMAGE_MIN_COLS || row_span < IMAGE_MIN_ROWS)
+        {
             return format!("image too small at col {col} row {row}");
         }
         for y in row..row + row_span {
@@ -164,7 +176,7 @@ pub fn describe() -> String {
          Column 0, row 0 is the top-left cell of the play area.\n\
          Place with col, row, col_span, and row_span. Leave a gutter inside each span.\n\
          Keep the lower-left corner free for Olu: columns 0-1 and rows 6-7. Every piece must stay fully on the screen. Nothing may cover or clip Olu.\n\
-         Images and icons should span enough cells to stay readable. On this screen, a clear image is at least 3 columns by 2 rows.\n",
+         Images and pictures should use more of the play area. On this screen, a clear image is at least 5 columns by 4 rows. Prefer about 7 columns by 5 rows. A photo or picture may grow to fill most of the open screen, and must stay fully visible and clear of Olu.\n",
         monitor = screen.monitor,
         pw = screen.physical_w,
         ph = screen.physical_h,
@@ -212,4 +224,100 @@ mod tests {
         let (x2, _, _, _) = cell_rect(3.0, 0.0, 3.0, 2.0);
         assert!(x2 > x + width);
     }
+
+    #[test]
+    fn preferred_image_span_is_larger_than_the_old_photo_size() {
+        let (_, _, old_w, old_h) = cell_rect(2.0, 0.0, 4.0, 3.0);
+        let (x, y, width, height) = cell_rect(2.0, 0.0, IMAGE_PREF_COLS, IMAGE_PREF_ROWS);
+        assert!(width > old_w * 1.4, "preferred photo width {width} was not larger than {old_w}");
+        assert!(height > old_h * 1.4, "preferred photo height {height} was not larger than {old_h}");
+        assert!(x >= crate::browse::PLAY_LEFT);
+        assert!(y >= crate::browse::PLAY_TOP);
+        assert!(x + width <= crate::browse::PLAY_RIGHT);
+        assert!(y + height <= crate::browse::PLAY_BOTTOM);
+        assert!(crate::browse::piece_is_clear(x, y, width, height));
+    }
+
+    #[test]
+    fn a_picture_may_fill_most_of_the_play_area() {
+        let (x, y, width, height) = cell_rect(0.0, 0.0, COLS, 6.0);
+        assert!(width > 0.80, "wide picture was only {width} of the screen");
+        assert!(height > 0.50, "tall picture was only {height} of the screen");
+        assert!(crate::browse::piece_is_clear(x, y, width, height));
+        assert_eq!(
+            check_placement(
+                r#"{"items":[{"kind":"image","image":"/tmp/pic.jpg","col":0,"row":0,"col_span":12,"row_span":6}]}"#
+            ),
+            "ok"
+        );
+    }
+
+    #[test]
+    fn small_images_are_rejected_and_large_photos_are_accepted() {
+        assert_eq!(
+            check_placement(
+                r#"{"items":[{"kind":"image","image":"/tmp/pic.jpg","col":2,"row":0,"col_span":4,"row_span":3}]}"#
+            ),
+            "image too small at col 2 row 0"
+        );
+        assert_eq!(
+            check_placement(
+                r#"{"items":[{"kind":"image","image":"/tmp/pic.jpg","col":2,"row":0,"col_span":7,"row_span":5}]}"#
+            ),
+            "ok"
+        );
+        assert_eq!(
+            check_placement(
+                r#"{"items":[{"kind":"image","image":"/tmp/pic.jpg","col":0,"row":0,"col_span":12,"row_span":8}]}"#
+            ),
+            "overlap or reserved cell at col 0 row 6"
+        );
+    }
+
+    #[test]
+    fn a_small_photo_is_grown_and_still_stays_clear_of_olu() {
+        let (x, y, width, height) = cell_rect(2.0, 0.0, 4.0, 3.0);
+        let (nx, ny, nw, nh) = enlarge_image(x, y, width, height);
+        let (min_w, min_h) = image_min_size();
+        assert!(nw + 0.001 >= min_w && nh + 0.001 >= min_h);
+        assert!(nw > width && nh > height);
+        let fitted = crate::browse::clamp_piece(nx, ny, nw, nh).expect("grown photo fits");
+        assert!(crate::browse::piece_is_clear(fitted.0, fitted.1, fitted.2, fitted.3));
+        assert!(fitted.2 + 0.01 >= min_w && fitted.3 + 0.01 >= min_h);
+    }
+}
+
+/// Smallest drawn size for a photo or picture, from the image minimum span.
+pub fn image_min_size() -> (f32, f32) {
+    let (_, _, width, height) = cell_rect(0.0, 0.0, IMAGE_MIN_COLS as f32, IMAGE_MIN_ROWS as f32);
+    (width, height)
+}
+
+/// Grow a photo or picture toward the preferred span when the agent still placed it small.
+pub fn enlarge_image(x: f32, y: f32, width: f32, height: f32) -> (f32, f32, f32, f32) {
+    let (min_w, min_h) = image_min_size();
+    let (_, _, pref_w, pref_h) = cell_rect(0.0, 0.0, IMAGE_PREF_COLS, IMAGE_PREF_ROWS);
+    let mut width = if width + 0.001 < min_w {
+        width.max(pref_w)
+    } else {
+        width
+    };
+    let mut height = if height + 0.001 < min_h {
+        height.max(pref_h)
+    } else {
+        height
+    };
+    width = width.min(crate::browse::PLAY_RIGHT - crate::browse::PLAY_LEFT);
+    height = height.min(crate::browse::PLAY_BOTTOM - crate::browse::PLAY_TOP);
+    let mut x = x;
+    let mut y = y;
+    if x + width > crate::browse::PLAY_RIGHT {
+        x = crate::browse::PLAY_RIGHT - width;
+    }
+    if y + height > crate::browse::PLAY_BOTTOM {
+        y = crate::browse::PLAY_BOTTOM - height;
+    }
+    x = x.max(crate::browse::PLAY_LEFT);
+    y = y.max(crate::browse::PLAY_TOP);
+    (x, y, width, height)
 }
