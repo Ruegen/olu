@@ -18,6 +18,7 @@ pub struct View {
     pub video: String,
     pub video_state: String,
     pub video_muted: bool,
+    pub video_fullscreen: bool,
     pub place_x: f32,
     pub place_y: f32,
     pub place_width: f32,
@@ -43,6 +44,7 @@ struct Inner {
     mic_pick: bool,
     settings_open: bool,
     photo_index: usize,
+    last_video_request: String,
 }
 
 pub struct Session {
@@ -73,6 +75,7 @@ impl Session {
                     video: String::new(),
                     video_state: String::new(),
                     video_muted: false,
+                    video_fullscreen: false,
                     place_x: 0.0,
                     place_y: 0.0,
                     place_width: 0.0,
@@ -95,6 +98,7 @@ impl Session {
                 mic_pick: false,
                 settings_open: false,
                 photo_index: 0,
+                last_video_request: String::new(),
             }),
             player: Player::new(),
             voice: Mutex::new(voice),
@@ -180,6 +184,7 @@ impl Session {
             inner.view.scene.clear();
             inner.view.video.clear();
             inner.view.video_state.clear();
+            inner.view.video_fullscreen = false;
         }
         self.player.begin_talk();
         self.speak_answer(&line);
@@ -278,6 +283,7 @@ impl Session {
                 inner.view.reaction.clear();
                 if !inner.view.video.is_empty() {
                     inner.view.video_state = "stopped".into();
+                    inner.view.video_fullscreen = false;
                 }
                 "stopped".into()
             }
@@ -292,13 +298,22 @@ impl Session {
             Intent::Resume => {
                 let mut inner = self.inner.lock().expect("session");
                 if inner.view.video.is_empty() {
+                    let request = inner.last_video_request.clone();
                     drop(inner);
-                    return self.play_video();
+                    return self.play_video(&request);
                 }
                 inner.view.video_state = "playing".into();
                 "playing".into()
             }
-            Intent::Video => self.play_video(),
+            Intent::Video(request) => self.play_video(&request),
+            Intent::Fullscreen => {
+                let mut inner = self.inner.lock().expect("session");
+                if inner.view.video.is_empty() || inner.view.video_state == "stopped" {
+                    return "nothing is playing".into();
+                }
+                inner.view.video_fullscreen = true;
+                "fullscreen".into()
+            }
             Intent::Photos => self.show_photos(),
             Intent::NextPhoto => self.next_photo(),
             Intent::Clear => {
@@ -315,6 +330,7 @@ impl Session {
                 inner.view.scene.clear();
                 inner.view.video.clear();
                 inner.view.video_state.clear();
+                inner.view.video_fullscreen = false;
                 inner.view.text = if inner.view.voice_down {
                     "Voice is down.\nCheck the speakers, then say try again.".into()
                 } else {
@@ -425,6 +441,7 @@ impl Session {
                 inner.view.articles.clear();
                 inner.view.video.clear();
                 inner.view.video_state.clear();
+                inner.view.video_fullscreen = false;
                 inner.view.scene = items;
                 inner.photo_index = 0;
                 "photos".into()
@@ -453,13 +470,23 @@ impl Session {
         message.to_string()
     }
 
-    fn play_video(&self) -> String {
+    fn play_video(&self, request: &str) -> String {
         {
             let mut inner = self.inner.lock().expect("session");
             inner.view.mode = "working".into();
             inner.view.text = "Pulling the video.".into();
+            if !request.trim().is_empty() {
+                inner.last_video_request = request.to_string();
+            }
         }
-        match crate::video::pull() {
+        let muted = std::env::var_os("OLU_SILENT").is_some()
+            || crate::paths::runtime_dir().join("silent").exists();
+        let pulled = if crate::video::wants_youtube(request) {
+            crate::video::youtube_embed(request, muted)
+        } else {
+            crate::video::pull()
+        };
+        match pulled {
             Ok(path) => {
                 let mut inner = self.inner.lock().expect("session");
                 inner.view.mode = "listening".into();
@@ -468,8 +495,9 @@ impl Session {
                 inner.view.scene.clear();
                 inner.view.video = path;
                 inner.view.video_state = "playing".into();
-                inner.view.video_muted = std::env::var_os("OLU_SILENT").is_some()
-                    || crate::paths::runtime_dir().join("silent").exists();
+                inner.view.video_muted = muted;
+                inner.view.video_fullscreen = request.to_ascii_lowercase().contains("full screen")
+                    || request.to_ascii_lowercase().contains("fullscreen");
                 "playing".into()
             }
             Err(err) => {
