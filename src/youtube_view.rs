@@ -14,6 +14,7 @@ const TITLE: &str = "olu-asset-video";
 struct PlayerWin {
     child: Child,
     address: String,
+    _shadow: String,
     socket: std::path::PathBuf,
 }
 
@@ -35,7 +36,13 @@ pub fn show(source: &str, muted: bool, fullscreen: bool) -> Result<()> {
     crate::float::clear();
     let socket = crate::paths::runtime_dir().join("mpv.sock");
     let _ = std::fs::remove_file(&socket);
-    let (x, y, w, h) = crate::float::video_content_rect(fullscreen);
+    let watch = if source.contains("youtube.com") || source.contains("youtu.be") {
+        watch_url(source)
+    } else {
+        source.to_string()
+    };
+    let picture = probe_picture(&watch).unwrap_or((0, 0));
+    let (x, y, w, h) = crate::float::video_picture_rect(fullscreen, picture.0, picture.1);
     let mut args = vec![
         "--wayland-app-id=olu-asset".into(),
         format!("--title={TITLE}"),
@@ -47,6 +54,7 @@ pub fn show(source: &str, muted: bool, fullscreen: bool) -> Result<()> {
         "--keep-open=yes".into(),
         "--force-window=yes".into(),
         "--really-quiet".into(),
+        "--keepaspect=yes".into(),
         format!("--input-ipc-server={}", socket.display()),
         format!("--geometry={w}x{h}+{x}+{y}"),
     ];
@@ -56,9 +64,9 @@ pub fn show(source: &str, muted: bool, fullscreen: bool) -> Result<()> {
     }
     if source.contains("youtube.com") || source.contains("youtu.be") {
         args.push("--ytdl=yes".into());
-        args.push(watch_url(source));
+        args.push(watch);
     } else {
-        args.push(source.to_string());
+        args.push(watch);
     }
     let child = Command::new("mpv")
         .args(&args)
@@ -70,14 +78,11 @@ pub fn show(source: &str, muted: bool, fullscreen: bool) -> Result<()> {
     let pid = child.id();
     let address = crate::float::wait_for_pid(pid, TITLE)?;
     crate::float::dress(&address)?;
-    let (sx, sy, sw, sh) = if fullscreen {
-        crate::float::video_content_rect(true)
-    } else {
-        (x, y, w, h)
-    };
+    let (sx, sy, sw, sh) = crate::float::video_picture_rect(fullscreen, picture.0, picture.1);
     crate::float::place(&address, sx, sy, sw, sh)?;
+    let mut shadow = String::new();
     if !fullscreen {
-        let _ = crate::float::show_shadow_plate(sx, sy, sw, sh);
+        shadow = crate::float::show_shadow_plate(sx, sy, sw, sh).unwrap_or_default();
         let _ = crate::float::place(&address, sx, sy, sw, sh);
         crate::float::raise(&address);
     }
@@ -87,10 +92,14 @@ pub fn show(source: &str, muted: bool, fullscreen: bool) -> Result<()> {
     wait_for_socket(&socket)?;
     *PLAYER.lock().expect("video window") = Some(PlayerWin {
         child,
-        address,
-        socket,
+        address: address.clone(),
+        _shadow: shadow.clone(),
+        socket: socket.clone(),
     });
     let _ = command("play");
+    if !fullscreen {
+        let _ = fit_open_picture(&address, &shadow, &socket);
+    }
     Ok(())
 }
 
@@ -114,7 +123,7 @@ pub fn fullscreen() -> Result<()> {
     let Some(player) = guard.as_ref() else {
         anyhow::bail!("nothing is playing");
     };
-    let (x, y, w, h) = crate::float::video_content_rect(true);
+    let (x, y, w, h) = crate::float::video_picture_rect(true, 0, 0);
     crate::float::place(&player.address, x, y, w, h)?;
     crate::float::raise(&player.address);
     Ok(())
@@ -162,12 +171,88 @@ fn ipc(command: &[&str]) -> Result<()> {
 }
 
 fn ipc_to(socket: &std::path::Path, command: &[&str]) -> Result<()> {
+    let _ = ipc_reply(socket, command)?;
+    Ok(())
+}
+
+fn ipc_reply(socket: &std::path::Path, command: &[&str]) -> Result<serde_json::Value> {
     let mut stream = UnixStream::connect(socket).context("video control")?;
     let body = serde_json::json!({ "command": command });
     writeln!(stream, "{body}")?;
     let mut reader = BufReader::new(stream);
     let mut line = String::new();
-    let _ = reader.read_line(&mut line);
+    reader.read_line(&mut line)?;
+    let parsed: serde_json::Value = serde_json::from_str(line.trim()).unwrap_or(serde_json::Value::Null);
+    Ok(parsed)
+}
+
+fn probe_picture(source: &str) -> Option<(i32, i32)> {
+    let output = Command::new("timeout")
+        .args([
+            "8",
+            "ffprobe",
+            "-v",
+            "error",
+            "-select_streams",
+            "v:0",
+            "-show_entries",
+            "stream=width,height",
+            "-of",
+            "csv=p=0:s=x",
+            source,
+        ])
+        .stdin(Stdio::null())
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let text = String::from_utf8_lossy(&output.stdout);
+    let mut parts = text.trim().split('x');
+    let width = parts.next()?.parse().ok()?;
+    let height = parts.next()?.parse().ok()?;
+    if width > 0 && height > 0 {
+        Some((width, height))
+    } else {
+        None
+    }
+}
+
+fn picture_from_player(socket: &std::path::Path) -> Option<(i32, i32)> {
+    for _ in 0..40 {
+        let width = ipc_number(socket, "dwidth").or_else(|| ipc_number(socket, "width"));
+        let height = ipc_number(socket, "dheight").or_else(|| ipc_number(socket, "height"));
+        if let (Some(width), Some(height)) = (width, height) {
+            if width > 0 && height > 0 {
+                return Some((width, height));
+            }
+        }
+        thread::sleep(Duration::from_millis(50));
+    }
+    None
+}
+
+fn ipc_number(socket: &std::path::Path, name: &str) -> Option<i32> {
+    let reply = ipc_reply(socket, &["get_property", name]).ok()?;
+    reply.get("data").and_then(|value| {
+        value
+            .as_i64()
+            .or_else(|| value.as_f64().map(|number| number.round() as i64))
+            .or_else(|| value.as_str().and_then(|text| text.parse().ok()))
+    }).map(|number| number as i32)
+}
+
+fn fit_open_picture(address: &str, shadow: &str, socket: &std::path::Path) -> Result<()> {
+    let Some((picture_w, picture_h)) = picture_from_player(socket) else {
+        return Ok(());
+    };
+    let (x, y, w, h) = crate::float::video_picture_rect(false, picture_w, picture_h);
+    if !shadow.is_empty() {
+        let (px, py, pw, ph) = crate::float::shadow_around(x, y, w, h);
+        let _ = crate::float::place(shadow, px, py, pw, ph);
+    }
+    crate::float::place(address, x, y, w, h)?;
+    crate::float::raise(address);
     Ok(())
 }
 
