@@ -89,7 +89,7 @@ pub fn ensure_local() {
 
 fn prompt(history: &[(String, String)], user: &str) -> String {
     let mut prompt = format!(
-        "You are {NAME}, a spoken desktop companion. Reply with only the words to speak, in one or two short sentences. No markdown, no lists, no code, and do not narrate what you are doing.\n"
+        "You are {NAME}, a spoken desktop companion. Reply with only the words to speak, in one short sentence. Never say you are a language model. No markdown, no lists, no code, and do not narrate what you are doing.\n"
     );
     for (who, line) in history {
         prompt.push_str(who);

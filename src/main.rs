@@ -87,6 +87,7 @@ fn main() -> Result<()> {
             std::thread::sleep(std::time::Duration::from_secs(quiet));
             println!("bouncing after {quiet}s");
         }
+        Some("meter") => mic::meter_loop()?,
         Some("self-test") => self_test()?,
         Some("toggle") | None => desktop()?,
         Some(other) => anyhow::bail!("unknown command {other}"),
@@ -188,6 +189,12 @@ fn desktop() -> Result<()> {
         .unwrap_or(workspace::last_workspace()?);
     workspace::focus(talk)?;
     grok::ensure_local();
+    let mut meter = Command::new(std::env::current_exe()?)
+        .arg("meter")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()?;
     let session: Shared = Arc::new(Session::new(theme::Theme::load()));
     let listener = TcpListener::bind("127.0.0.1:0")?;
     let port = listener.local_addr()?.port();
@@ -233,6 +240,8 @@ fn desktop() -> Result<()> {
         .stdin(Stdio::null())
         .spawn()?;
     let _ = child.wait();
+    let _ = meter.kill();
+    let _ = meter.wait();
     Ok(())
 }
 
@@ -302,7 +311,7 @@ fn listen_once(
     hear_tx: &mpsc::Sender<HearJob>,
     known: &[mic::Source],
 ) -> anyhow::Result<()> {
-    let mut child = mic::start(device)?;
+    let mut pcm = mic::connect_pcm()?;
     let mut asr = tinyasr::Session::new(&recognizer.models, &["en"], Default::default());
     let mut was_speaking = false;
     let mut checked_sources = Instant::now();
@@ -311,26 +320,24 @@ fn listen_once(
             let sources = mic::capture_sources().unwrap_or_default();
             session.set_mic_live(mic::external_present(&sources));
             if mic::preferred(&sources, known).as_deref() != Some(device) {
-                let _ = child.kill();
-                let _ = child.wait();
                 return Ok(());
             }
             checked_sources = Instant::now();
         }
-        let chunk = mic::read_chunk(&mut child, 1600)?;
-        if speaking.load(std::sync::atomic::Ordering::SeqCst) {
-            session.set_mic_level(0.0);
+        let chunk = mic::read_pcm(&mut pcm, 1600)?;
+        if speaking.load(std::sync::atomic::Ordering::SeqCst) || mic::playback_active() {
             was_speaking = true;
             continue;
         }
-        session.set_mic_level(chunk_level(&chunk));
         if was_speaking {
             // Drop the speaker tail still in the room after playback ends.
-            for _ in 0..8 {
-                let _ = mic::read_chunk(&mut child, 1600)?;
+            // The chunk already read is part of that tail and must not reach ASR.
+            for _ in 0..12 {
+                let _ = mic::read_pcm(&mut pcm, 1600)?;
             }
             asr = tinyasr::Session::new(&recognizer.models, &["en"], Default::default());
             was_speaking = false;
+            continue;
         }
         for event in asr.push(&chunk) {
             if let tinyasr::Event::Commit(words) = event {
@@ -340,6 +347,9 @@ fn listen_once(
                     .collect::<Vec<_>>()
                     .join(" ");
                 if text.trim().is_empty() {
+                    continue;
+                }
+                if heard_own_voice(text.trim()) {
                     continue;
                 }
                 let _ = std::fs::write(paths::runtime_dir().join("heard"), text.trim());
@@ -355,17 +365,24 @@ fn listen_once(
     }
 }
 
-fn chunk_level(chunk: &[f32]) -> f32 {
-    if chunk.is_empty() {
-        return 0.0;
+fn heard_own_voice(heard: &str) -> bool {
+    let spoken = std::fs::read_to_string(paths::runtime_dir().join("last-spoken")).unwrap_or_default();
+    let heard_n = normalize_heard(heard);
+    let spoken_n = normalize_heard(&spoken);
+    if heard_n.is_empty() || spoken_n.is_empty() {
+        return false;
     }
-    let mean = chunk.iter().map(|sample| sample * sample).sum::<f32>() / chunk.len() as f32;
-    // Normal speech should move the waves. Quiet room noise stays near the bottom.
-    let rms = mean.sqrt();
-    if rms < 0.004 {
-        return 0.0;
-    }
-    ((rms - 0.004) * 12.0).clamp(0.0, 1.0)
+    spoken_n.contains(&heard_n) || heard_n.contains(&spoken_n)
+}
+
+fn normalize_heard(text: &str) -> String {
+    text.chars()
+        .filter(|ch| ch.is_ascii_alphanumeric() || ch.is_ascii_whitespace())
+        .flat_map(|ch| ch.to_lowercase())
+        .collect::<String>()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 fn idle_watch(session: Shared) {

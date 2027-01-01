@@ -24,6 +24,11 @@ impl Theme {
 }
 
 fn system_font() -> String {
+    static FONT: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    FONT.get_or_init(load_system_font).clone()
+}
+
+fn load_system_font() -> String {
     let out = std::process::Command::new("fc-match")
         .args(["monospace", "-f", "%{family}\n"])
         .output();

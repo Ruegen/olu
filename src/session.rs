@@ -86,9 +86,15 @@ impl Session {
 
     pub fn view(&self) -> View {
         let mut view = self.inner.lock().expect("session").view.clone();
-        view.mic_live = self.mic_live.load(Ordering::SeqCst);
-        view.mic_missing = self.mic_missing.load(Ordering::SeqCst);
-        view.mic_level = self.mic_level.load(Ordering::SeqCst) as f32 / 1000.0;
+        if let Some((live, level)) = crate::mic::read_meter() {
+            view.mic_live = live;
+            view.mic_missing = !live;
+            view.mic_level = level;
+        } else {
+            view.mic_live = self.mic_live.load(Ordering::SeqCst);
+            view.mic_missing = self.mic_missing.load(Ordering::SeqCst);
+            view.mic_level = self.mic_level.load(Ordering::SeqCst) as f32 / 1000.0;
+        }
         let theme = crate::theme::Theme::load();
         view.background = theme.background;
         view.panel = theme.panel;
@@ -146,7 +152,9 @@ impl Session {
             inner.view.mode = "idle".into();
             inner.view.text.clear();
         }
+        self.player.begin_talk();
         self.speak_answer(&line);
+        self.player.end_talk();
         let voice_down = self.inner.lock().expect("session").view.voice_down;
         if !voice_down {
             let backend = std::fs::read_to_string(crate::paths::runtime_dir().join("last-voice"))
@@ -160,8 +168,10 @@ impl Session {
 
     fn speak_lines(&self, answer: &str) {
         let lines = spoken_lines(answer);
+        self.player.begin_talk();
         if lines.is_empty() {
             self.speak_answer(answer);
+            self.player.end_talk();
             return;
         }
         for index in 0..lines.len() {
@@ -171,6 +181,7 @@ impl Session {
                 break;
             }
         }
+        self.player.end_talk();
     }
 
     fn player_stopped(&self) -> bool {
@@ -178,6 +189,13 @@ impl Session {
     }
 
     fn speak_answer(&self, line: &str) {
+        {
+            let mut inner = self.inner.lock().expect("session");
+            inner.view.voice_down = false;
+            inner.view.mode = "idle".into();
+            inner.view.text = line.to_string();
+        }
+        let _ = std::fs::write(crate::paths::runtime_dir().join("last-spoken"), line);
         let spoken = {
             let voice = self.voice.lock().expect("voice");
             match voice.as_ref() {
@@ -389,7 +407,6 @@ impl Session {
             } else {
                 "idle".into()
             };
-            inner.view.text.clear();
             inner.view.reaction.clear();
             inner.history.clone()
         };
@@ -479,6 +496,12 @@ pub fn spoken_lines(text: &str) -> Vec<String> {
     for ch in cleaned.chars() {
         current.push(ch);
         if matches!(ch, '.' | '!' | '?') {
+            let line = current.trim().to_string();
+            if !line.is_empty() {
+                lines.push(line);
+            }
+            current.clear();
+        } else if current.len() >= 72 && ch == ' ' {
             let line = current.trim().to_string();
             if !line.is_empty() {
                 lines.push(line);
@@ -628,6 +651,7 @@ mod tests {
 
     #[test]
     fn mic_level_and_unplugged_state_are_visible() {
+        let _ = std::fs::remove_file(crate::paths::runtime_dir().join("mic-level"));
         let session = Session::new(crate::theme::Theme::load());
         assert!(session.view().mic_missing);
         session.set_mic_live(true);
