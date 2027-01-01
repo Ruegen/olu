@@ -74,10 +74,15 @@ Window {
             }
             try {
                 const next = JSON.parse(xhr.responseText)
-                if (next.seq)
+                if (next.seq !== undefined && next.seq !== null)
                     root.specSeq = next.seq
                 root.applySpec(next)
             } catch (err) {
+                // A bad spec must not be asked for again until the asset changes.
+                const header = xhr.getResponseHeader("X-Olu-Seq")
+                if (header === null || header === "")
+                    return
+                root.specSeq = Number(header)
             }
             root.readSpec()
         }
