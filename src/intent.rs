@@ -5,6 +5,7 @@ pub enum Intent {
     Close,
     Hotkeys,
     Settings,
+    Integration(String),
     TakeNote,
     SeeNotes(String),
     Email,
@@ -45,6 +46,7 @@ pub fn parse(text: &str) -> Intent {
         "email" | "read email" | "check email" => Intent::Email,
         "sudo" | "password" => Intent::Password,
         "code" | "coding" => Intent::Code,
+        other if wants_integration_change(other) => Intent::Integration(text.trim().to_string()),
         other if wants_fullscreen(other) => Intent::Fullscreen,
         other if wants_photos(other) && !wants_written_piece(other) => Intent::Photos,
         other if wants_video(other) => Intent::Video(text.trim().to_string()),
@@ -57,6 +59,31 @@ pub fn parse(text: &str) -> Intent {
         }
         _ => Intent::Talk(text.trim().to_string()),
     }
+}
+
+/// A request to add or change an integration in Olu settings.
+/// The subject is not a fixed app list.
+fn wants_integration_change(text: &str) -> bool {
+    let lower = text.to_ascii_lowercase();
+    let mentions = lower.contains("integration")
+        || lower.contains("mcp server")
+        || lower.contains("mcp servers");
+    if !mentions {
+        return false;
+    }
+    [
+        "add ",
+        "install ",
+        "enable ",
+        "remove ",
+        "disable ",
+        "delete ",
+        "change ",
+        "set up ",
+        "setup ",
+    ]
+    .iter()
+    .any(|verb| lower.contains(verb) || lower.starts_with(verb.trim()))
 }
 
 fn wants_fullscreen(text: &str) -> bool {
@@ -147,6 +174,16 @@ mod tests {
         assert!(matches!(parse("tell me a joke"), Intent::Talk(_)));
         assert!(matches!(parse("how are you"), Intent::Talk(_)));
         assert_eq!(parse("change my settings"), Intent::Settings);
+        assert_eq!(
+            parse("add the mail integration"),
+            Intent::Integration("add the mail integration".into())
+        );
+        assert_eq!(
+            parse("Add the document integration."),
+            Intent::Integration("Add the document integration.".into())
+        );
+        assert!(matches!(parse("check email"), Intent::Email));
+        assert!(matches!(parse("tell me a joke"), Intent::Talk(_)));
         assert!(matches!(
             parse("collect the news from news.com.au"),
             Intent::Browse(_)

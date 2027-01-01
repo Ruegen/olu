@@ -395,6 +395,7 @@ impl Session {
                 inner.view.text.clone()
             }
             Intent::Settings => self.open_settings(),
+            Intent::Integration(request) => self.change_integrations(&request),
             Intent::TakeNote => {
                 let mut inner = self.inner.lock().expect("session");
                 inner.view.mode = "listening".into();
@@ -745,6 +746,29 @@ impl Session {
         self.speak_answer(spoken);
         self.inner.lock().expect("session").view.text = list;
         spoken.into()
+    }
+
+    fn change_integrations(&self, request: &str) -> String {
+        {
+            let mut inner = self.inner.lock().expect("session");
+            inner.settings_open = false;
+            inner.view.mode = "working".into();
+            inner.view.text = "Looking.".into();
+        }
+        if std::env::var_os("OLU_TEST_REPLY").is_none() {
+            self.speak_answer("I will look for that integration.");
+        }
+        let before = crate::settings::integrations();
+        let agent = crate::grok::change_settings(request);
+        let after = crate::settings::integrations();
+        let spoken = integration_change_reply(&before, &after, agent.as_ref().err().map(|err| err.to_string()));
+        {
+            let mut inner = self.inner.lock().expect("session");
+            inner.view.mode = "listening".into();
+            inner.view.text = spoken.clone();
+        }
+        self.speak_answer(&spoken);
+        spoken
     }
 
     fn change_setting(&self, line: &str) -> String {
@@ -1378,7 +1402,40 @@ fn extract_json(raw: &str) -> anyhow::Result<String> {
 fn settings_list() -> String {
     let mic = current_mic_label();
     let voice = current_voice_label();
-    format!("Microphone: {mic}\nVoice: {voice}")
+    let integrations = crate::settings::integration_names();
+    format!("Microphone: {mic}\nVoice: {voice}\nIntegrations: {integrations}")
+}
+
+fn integration_change_reply(
+    before: &[crate::settings::Integration],
+    after: &[crate::settings::Integration],
+    agent_error: Option<String>,
+) -> String {
+    let before_names: Vec<&str> = before.iter().map(|item| item.name.as_str()).collect();
+    let after_names: Vec<&str> = after.iter().map(|item| item.name.as_str()).collect();
+    let added: Vec<&str> = after_names
+        .iter()
+        .copied()
+        .filter(|name| !before_names.iter().any(|old| old.eq_ignore_ascii_case(name)))
+        .collect();
+    let removed: Vec<&str> = before_names
+        .iter()
+        .copied()
+        .filter(|name| !after_names.iter().any(|new| new.eq_ignore_ascii_case(name)))
+        .collect();
+    if !added.is_empty() {
+        return format!("Added {}.", added.join(", "));
+    }
+    if !removed.is_empty() {
+        return format!("Removed {}.", removed.join(", "));
+    }
+    if before != after {
+        return format!("Integrations are now {}.", crate::settings::integration_names());
+    }
+    if let Some(err) = agent_error {
+        return format!("I could not change integrations. {err}");
+    }
+    "I could not add that integration.".into()
 }
 
 fn current_mic_label() -> String {
@@ -1629,6 +1686,10 @@ mod tests {
         let list = session.view().text.clone();
         assert!(list.contains("Microphone:"), "settings list missing microphone: {list}");
         assert!(list.contains("Voice:"), "settings list missing voice: {list}");
+        assert!(
+            list.contains("Integrations:"),
+            "settings list missing integrations: {list}"
+        );
         let mic = list
             .lines()
             .find(|line| line.starts_with("Microphone:"))

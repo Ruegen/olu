@@ -351,6 +351,69 @@ fn reasoning_with_tools(prompt: &str) -> Result<String> {
     Ok(text)
 }
 
+/// Let the agent change Olu settings. It must find the integration on this computer
+/// and add it through `olu settings`. No app is named here.
+pub fn change_settings(request: &str) -> Result<String> {
+    if let Ok(fixed) = std::env::var("OLU_TEST_SETTINGS") {
+        return Ok(fixed);
+    }
+    let exe = std::env::current_exe().context("olu path")?;
+    let exe = exe.display();
+    let home = std::env::var("HOME").unwrap_or_else(|_| "/".into());
+    let system = format!(
+        "You change Olu settings. Finish the request in this run. Do not stop to ask for approval.\n\
+         Integrations live under Olu Settings. An integration is an MCP server or a CLI already on this computer.\n\
+         Change settings only by running this program:\n\
+         {exe} settings --help\n\
+         {exe} settings\n\
+         Read that help, then search this computer for a real MCP server or CLI that matches the request.\n\
+         A command may be on PATH or an absolute path that exists. Do not invent a command, path, or app name.\n\
+         Do not use a built-in list. None is provided.\n\
+         If you find one match, add it with `{exe} settings integrations add`.\n\
+         If several match, add the one that clearly fits the request. If none match, add nothing.\n\
+         After adding, run `{exe} settings` and confirm the integration is listed.\n\
+         Do not send email. Do not open a mail app. Do not change the microphone or the voice.\n\
+         Do not edit the settings file yourself.\n\
+         Reply with one short sentence."
+    );
+    let prompt = format!("Request: {request}");
+    let out = Command::new("grok")
+        .args([
+            "-m",
+            REASONING_MODEL,
+            "--reasoning-effort",
+            "low",
+            "--system-prompt-override",
+            &system,
+            "-p",
+            &prompt,
+            "--output-format",
+            "plain",
+            "--max-turns",
+            "16",
+            "--permission-mode",
+            "bypassPermissions",
+            "--always-approve",
+            "--no-memory",
+            "--no-subagents",
+            "--disable-web-search",
+            "--cwd",
+            &home,
+        ])
+        .output()
+        .context("start grok")?;
+    if !out.status.success() {
+        let err = String::from_utf8_lossy(&out.stderr);
+        anyhow::bail!("grok failed: {err}");
+    }
+    let text = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    if text.is_empty() {
+        anyhow::bail!("grok returned no text");
+    }
+    note_route("grok-4.7 settings");
+    Ok(text)
+}
+
 fn reasoning_reply(prompt: &str) -> Result<String> {
     let out = Command::new("grok")
         .args([
