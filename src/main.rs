@@ -19,6 +19,7 @@ mod theme;
 mod tts;
 mod video;
 mod workspace;
+mod youtube_view;
 
 use anyhow::{Context, Result};
 use session::{Session, Shared};

@@ -53,6 +53,8 @@ Window {
     property var articles: []
     property var scene: []
     property string videoPath: ""
+    property string videoFrame: ""
+    property int videoFrameSeq: 0
     property string videoState: ""
     property bool videoFullscreen: false
     readonly property bool assetFullscreen: root.videoFullscreen
@@ -204,6 +206,8 @@ Window {
             root.articles = root.state.articles || [];
             root.scene = root.state.scene || [];
             root.videoPath = root.state.video || "";
+            root.videoFrame = root.state.video_frame || "";
+            root.videoFrameSeq = root.state.video_frame_seq || 0;
             root.videoState = root.state.video_state || "";
             root.videoFullscreen = root.state.video_fullscreen === true;
             const seq = root.state.video_command_seq || 0;
@@ -405,24 +409,18 @@ Window {
             liftSource: clip
         }
 
-        WebEngineView {
-            id: youtube
+        Image {
+            id: youtubePicture
             anchors.fill: parent
-            visible: root.youtubeVideo && root.videoPath.length > 0 && root.videoState !== "stopped"
-            backgroundColor: "#000000"
-            settings.javascriptEnabled: true
-            settings.playbackRequiresUserGesture: false
-            settings.fullScreenSupportEnabled: true
-            settings.localContentCanAccessRemoteUrls: true
-            onFullScreenRequested: function (request) {
-                request.accept();
-                root.videoFullscreen = request.toggleOn;
-            }
+            visible: root.youtubeVideo && root.videoFrame.length > 0 && root.videoState !== "stopped"
+            fillMode: Image.PreserveAspectCrop
+            cache: false
+            source: visible ? ("file://" + root.videoFrame + "?n=" + root.videoFrameSeq) : ""
         }
 
         LiftShadow {
             visible: root.youtubeVideo && !root.videoFullscreen
-            liftSource: youtube
+            liftSource: youtubePicture
         }
 
         Text {
@@ -469,34 +467,17 @@ Window {
     }
 
     function showYoutube() {
-        if (root.youtubeVideo && root.videoPath.length > 0 && root.videoState !== "stopped")
-            youtube.loadHtml(root.youtubeHtml(root.videoPath), "https://olu.local/");
-        else
-            youtube.url = "about:blank";
+        // The hidden browser paints the picture. The desktop does not open YouTube.
     }
 
     function runVideoCommand(command) {
-        if (!root.youtubeVideo)
-            return;
-        if (command === "play")
-            youtube.runJavaScript("if(window.oluPlay)oluPlay();");
-        else if (command === "pause")
-            youtube.runJavaScript("if(window.oluPause)oluPause();");
-        else if (command === "stop")
-            youtube.runJavaScript("if(window.oluStop)oluStop();");
-        else if (command === "skip")
-            youtube.runJavaScript("if(window.oluSkip)oluSkip();");
+        // Play, pause, skip, and stop are sent by the talk session to the hidden player.
     }
 
     onVideoStateChanged: {
         if (root.youtubeVideo) {
-            if (!root.videoPath || root.videoState === "stopped") {
+            if (!root.videoPath || root.videoState === "stopped")
                 runVideoCommand("stop");
-                youtube.url = "about:blank";
-            } else if (root.videoState === "playing")
-                runVideoCommand("play");
-            else if (root.videoState === "paused")
-                runVideoCommand("pause");
         } else if (!root.videoPath)
             clip.stop();
         else if (root.videoState === "playing")
@@ -512,7 +493,6 @@ Window {
         root.playTries = 0;
         if (!root.videoPath) {
             clip.stop();
-            youtube.url = "about:blank";
             root.videoFullscreen = false;
         } else if (root.youtubeVideo)
             root.showYoutube();
