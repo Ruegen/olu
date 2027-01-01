@@ -299,6 +299,7 @@ fn desktop() -> Result<()> {
     std::fs::write(runtime.join("desktop-live"), "1")?;
     hypr::start()?;
     watch_theme();
+    watch_mic();
     watch::bump_state();
     float::install_rules();
     let mut omi = float::start_omi()?;
@@ -644,6 +645,30 @@ fn normalize_heard(text: &str) -> String {
         .join(" ")
 }
 
+fn watch_mic() {
+    thread::spawn(|| {
+        let dir = paths::runtime_dir();
+        let _ = std::fs::create_dir_all(&dir);
+        loop {
+            let status = Command::new("inotifywait")
+                .args([
+                    "-q",
+                    "-e",
+                    "close_write,moved_to",
+                    dir.join("mic-level").to_str().unwrap_or(""),
+                ])
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status();
+            if status.is_err() {
+                break;
+            }
+            crate::watch::bump_mic();
+        }
+    });
+}
+
 fn watch_theme() {
     thread::spawn(|| {
         let path = paths::theme_colors();
@@ -725,6 +750,22 @@ fn handle_http(
         (
             "200 OK",
             serde_json::to_string(&view).unwrap_or_else(|_| "{}".into()),
+        )
+    } else if req.starts_with("GET /mic") {
+        if let Some(seen) = query_u64(&req, "after") {
+            if seen == watch::mic_seq() {
+                let _ = watch::wait_mic(seen);
+            }
+        }
+        let (live, level) = crate::mic::read_meter().unwrap_or((false, 0.0));
+        (
+            "200 OK",
+            format!(
+                "{{\"seq\":{},\"live\":{},\"level\":{}}}",
+                watch::mic_seq(),
+                live,
+                level
+            ),
         )
     } else if req.starts_with("GET /asset") {
         if let Some(seen) = query_u64(&req, "after") {
