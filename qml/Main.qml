@@ -403,23 +403,36 @@ Window {
                             ctx.globalCompositeOperation = "source-over";
                         }
                     } else if (shape === "cloud") {
-                        const r = Math.min(width, height) * 0.28;
+                        const s = Math.min(width, height);
+                        const left = (width - s) / 2;
+                        const top = (height - s) / 2;
+                        ctx.lineWidth = Math.max(3, Math.round(s / 28));
                         ctx.beginPath();
-                        ctx.arc(width * 0.36, height * 0.58, r, 0, Math.PI * 2);
+                        ctx.moveTo(left + s * 0.22, top + s * 0.68);
+                        ctx.bezierCurveTo(left + s * 0.02, top + s * 0.68, left + s * 0.04, top + s * 0.40, left + s * 0.26, top + s * 0.40);
+                        ctx.bezierCurveTo(left + s * 0.30, top + s * 0.18, left + s * 0.58, top + s * 0.16, left + s * 0.64, top + s * 0.38);
+                        ctx.bezierCurveTo(left + s * 0.86, top + s * 0.34, left + s * 0.96, top + s * 0.56, left + s * 0.78, top + s * 0.68);
+                        ctx.closePath();
                         ctx.fill();
-                        ctx.beginPath();
-                        ctx.arc(width * 0.54, height * 0.44, r * 1.2, 0, Math.PI * 2);
-                        ctx.fill();
-                        ctx.beginPath();
-                        ctx.arc(width * 0.72, height * 0.58, r, 0, Math.PI * 2);
-                        ctx.fill();
-                        ctx.fillRect(width * 0.36, height * 0.58, width * 0.36, r);
+                        ctx.stroke();
                     } else if (shape === "drop") {
+                        const s = Math.min(width, height);
+                        const cx = width / 2;
+                        const top = (height - s) / 2;
+                        ctx.lineWidth = Math.max(3, Math.round(s / 28));
                         ctx.beginPath();
-                        ctx.moveTo(width / 2, height * 0.12);
-                        ctx.quadraticCurveTo(width * 0.86, height * 0.55, width / 2, height * 0.88);
-                        ctx.quadraticCurveTo(width * 0.14, height * 0.55, width / 2, height * 0.12);
+                        ctx.moveTo(cx, top + s * 0.08);
+                        ctx.bezierCurveTo(cx + s * 0.08, top + s * 0.28, cx + s * 0.34, top + s * 0.46, cx + s * 0.34, top + s * 0.66);
+                        ctx.bezierCurveTo(cx + s * 0.34, top + s * 0.88, cx - s * 0.34, top + s * 0.88, cx - s * 0.34, top + s * 0.66);
+                        ctx.bezierCurveTo(cx - s * 0.34, top + s * 0.46, cx - s * 0.08, top + s * 0.28, cx, top + s * 0.08);
+                        ctx.closePath();
                         ctx.fill();
+                        ctx.stroke();
+                        ctx.beginPath();
+                        ctx.strokeStyle = root.color;
+                        ctx.lineWidth = Math.max(2, Math.round(s / 36));
+                        ctx.arc(cx - s * 0.08, top + s * 0.62, s * 0.10, Math.PI * 0.9, Math.PI * 1.6);
+                        ctx.stroke();
                     } else {
                         ctx.strokeRect(2, 2, width - 4, height - 4);
                     }

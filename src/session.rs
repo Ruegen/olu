@@ -495,7 +495,7 @@ impl Session {
             article.x = x;
             article.y = y;
             article.width = width;
-            if !use_image {
+            if !use_image || image_too_small(&article.image) {
                 article.image.clear();
             }
             placed.push(article);
@@ -737,6 +737,45 @@ fn spoken_text(text: &str) -> String {
         .filter(|line| !is_process_line(line))
         .collect::<Vec<_>>()
         .join(" ")
+}
+
+fn image_too_small(path: &str) -> bool {
+    if path.is_empty() {
+        return false;
+    }
+    let Ok(data) = std::fs::read(path) else {
+        return true;
+    };
+    let Some((width, height)) = jpeg_size(&data) else {
+        return data.len() < 12_000;
+    };
+    width < 240 || height < 160
+}
+
+fn jpeg_size(data: &[u8]) -> Option<(u32, u32)> {
+    if data.len() < 4 || data[0] != 0xFF || data[1] != 0xD8 {
+        return None;
+    }
+    let mut i = 2;
+    while i + 8 < data.len() {
+        if data[i] != 0xFF {
+            i += 1;
+            continue;
+        }
+        let marker = data[i + 1];
+        if matches!(marker, 0xC0 | 0xC1 | 0xC2) {
+            let height = u16::from_be_bytes([data[i + 5], data[i + 6]]) as u32;
+            let width = u16::from_be_bytes([data[i + 7], data[i + 8]]) as u32;
+            return Some((width, height));
+        }
+        if marker == 0xD8 || marker == 0xD9 {
+            i += 2;
+            continue;
+        }
+        let len = u16::from_be_bytes([data[i + 2], data[i + 3]]) as usize;
+        i += 2 + len;
+    }
+    None
 }
 
 fn scene_image(raw: &str, index: usize) -> String {
