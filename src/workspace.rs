@@ -64,8 +64,17 @@ pub fn last_workspace() -> Result<i64> {
     let name = focused["name"].as_str().unwrap_or("");
     let block = monitor_block(name).unwrap_or(0);
     let highest = highest_other_slot(block, name, &monitors)?;
-    let slot = slot_after(highest).context("no desktop left after the others")?;
-    Ok(block * SLOTS + slot)
+    if let Some(slot) = slot_after(highest) {
+        return Ok(block * SLOTS + slot);
+    }
+    // Slot 10 is the last desktop. If it is empty, Olu can stay there.
+    let last = block * SLOTS + SLOTS;
+    if slot_is_empty(last)? {
+        return Ok(last);
+    }
+    // The bar has ten slots. When the tenth already holds someone else's window,
+    // Olu uses a workspace past every configured monitor block.
+    overflow_workspace()
 }
 
 pub fn remember(id: i64) {
@@ -128,6 +137,64 @@ pub fn focus(workspace: i64) -> Result<()> {
 
 pub fn is_olu_title(title: &str) -> bool {
     title == "Olu" || title == "olu-omi" || title.contains("olu-asset")
+}
+
+fn overflow_workspace() -> Result<i64> {
+    let mut id = 100;
+    while monitor_block_owns(id) || !slot_is_empty(id)? {
+        id += 1;
+        if id > 400 {
+            anyhow::bail!("no desktop left after the others");
+        }
+    }
+    Ok(id)
+}
+
+fn monitor_block_owns(id: i64) -> bool {
+    let state = std::env::var_os("XDG_STATE_HOME")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| {
+            std::path::PathBuf::from(std::env::var_os("HOME").unwrap_or_default())
+                .join(".local/state")
+        })
+        .join("omarchy/monitors/workspaces");
+    let Ok(text) = std::fs::read_to_string(state) else {
+        return id <= SLOTS;
+    };
+    for line in text.lines() {
+        let Some(block) = line.split('\t').next().and_then(|part| part.parse::<i64>().ok()) else {
+            continue;
+        };
+        let base = block * SLOTS;
+        if id > base && id <= base + SLOTS {
+            return true;
+        }
+    }
+    false
+}
+
+/// Switch to a slot on the talk monitor. The last slot follows Olu when it had to sit past slot 10.
+pub fn focus_slot(slot: i64) -> Result<()> {
+    if slot == 10 {
+        if let Some(held) = held() {
+            if !monitor_block_owns(held) {
+                return focus(held);
+            }
+        }
+    }
+    focus(workspace_for_slot(slot)?)
+}
+
+fn slot_is_empty(id: i64) -> Result<bool> {
+    let clients = hypr_json(&["clients", "-j"])?;
+    let Some(items) = clients.as_array() else {
+        return Ok(true);
+    };
+    Ok(!items.iter().any(|client| {
+        client["workspace"]["id"].as_i64() == Some(id)
+            && !client["title"].as_str().unwrap_or("").is_empty()
+            && !is_olu_title(client["title"].as_str().unwrap_or(""))
+    }))
 }
 
 fn slot_after(highest_other: i64) -> Option<i64> {

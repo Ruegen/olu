@@ -49,6 +49,7 @@ struct Inner {
     settings_open: bool,
     photo_index: usize,
     last_video_request: String,
+    idle_since: Option<std::time::Instant>,
 }
 
 pub struct Session {
@@ -107,6 +108,7 @@ impl Session {
                 settings_open: false,
                 photo_index: 0,
                 last_video_request: String::new(),
+                idle_since: Some(std::time::Instant::now()),
             }),
             player: Player::new(),
             voice: Mutex::new(voice),
@@ -173,24 +175,29 @@ impl Session {
         self.mic_level.store(scaled, Ordering::SeqCst);
     }
 
-    pub fn idle_tick(&self, silent_for: u64, quiet: u64) -> u64 {
+    /// How long idle bounce should wait. None means the desktop is busy, so wait for the next state change.
+    pub fn idle_wait(&self, quiet: std::time::Duration) -> Option<std::time::Duration> {
         let mut inner = self.inner.lock().expect("session");
         if inner.view.mode != "idle" || !inner.view.text.is_empty() {
+            inner.idle_since = None;
             if inner.view.bouncing {
                 inner.view.bouncing = false;
+                drop(inner);
+                crate::watch::bump_state();
             }
-            return 0;
+            return None;
         }
-        let silent_for = silent_for + 1;
-        let started = silent_for >= quiet && !inner.view.bouncing;
-        if silent_for >= quiet {
-            inner.view.bouncing = true;
+        let since = *inner.idle_since.get_or_insert_with(std::time::Instant::now);
+        let elapsed = since.elapsed();
+        if elapsed >= quiet {
+            if !inner.view.bouncing {
+                inner.view.bouncing = true;
+                drop(inner);
+                crate::watch::bump_state();
+            }
+            return None;
         }
-        drop(inner);
-        if started {
-            crate::watch::bump_state();
-        }
-        silent_for
+        Some(quiet - elapsed)
     }
 
     pub fn clear_password(&self) {
@@ -203,6 +210,17 @@ impl Session {
 
     pub fn greet(&self) {
         let line = "Hi, I'm ready.".to_string();
+        {
+            let inner = self.inner.lock().expect("session");
+            // A request can arrive before the greeting. Do not wipe photos or
+            // other pieces that are already on the desktop.
+            if !inner.view.scene.is_empty()
+                || !inner.view.articles.is_empty()
+                || !inner.view.video.is_empty()
+            {
+                return;
+            }
+        }
         {
             let mut inner = self.inner.lock().expect("session");
             inner.view.mode = "idle".into();
@@ -376,7 +394,7 @@ impl Session {
                 }
                 "fullscreen".into()
             }
-            Intent::Photos => self.show_photos(),
+            Intent::Photos(request) => self.show_photos(&request),
             Intent::NextPhoto => self.next_photo(),
             Intent::Clear => {
                 self.player.cut();
@@ -408,6 +426,8 @@ impl Session {
                 self.player.cut();
                 let previous = crate::workspace::return_workspace()
                     .or(self.inner.lock().expect("session").previous_workspace);
+                crate::youtube_view::stop();
+                crate::float::clear();
                 let _ = std::fs::write(crate::paths::runtime_dir().join("quit"), "1");
                 if let Some(prev) = previous {
                     let _ = crate::workspace::focus(prev);
@@ -501,15 +521,15 @@ impl Session {
         }
     }
 
-    fn show_photos(&self) -> String {
+    fn show_photos(&self, text: &str) -> String {
         {
             let mut inner = self.inner.lock().expect("session");
             inner.view.mode = "thinking".into();
             inner.view.text = crate::grok::THINK_NOTICE.into();
         }
-        let photos = match crate::photos::last_five() {
+        let photos = match crate::photos::find_for(text) {
             Ok(photos) if !photos.is_empty() => photos,
-            Ok(_) => return self.photo_error("No photos in the folder."),
+            Ok(_) => return self.photo_error("No pictures matched that request."),
             Err(err) => return self.photo_error(&err.to_string()),
         };
         match place_last_photos(&photos) {
@@ -1044,6 +1064,65 @@ fn spoken_text(text: &str) -> String {
         .join(" ")
 }
 
+pub fn image_facts(path: &str) -> String {
+    if path.is_empty() {
+        return "none".into();
+    }
+    let aspect = photo_aspect(path);
+    let small = image_too_small(path);
+    let blur = image_blur(path);
+    format!(
+        "path={path} aspect={aspect:.2} {} {}",
+        if small { "too small or unreadable" } else { "usable" },
+        blur
+    )
+}
+
+fn image_blur(path: &str) -> String {
+    let output = std::process::Command::new("ffmpeg")
+        .args([
+            "-v",
+            "error",
+            "-i",
+            path,
+            "-vf",
+            "scale=64:64,format=gray",
+            "-f",
+            "rawvideo",
+            "-",
+        ])
+        .stdin(std::process::Stdio::null())
+        .output();
+    let Ok(output) = output else {
+        return "blur unknown".into();
+    };
+    if !output.status.success() || output.stdout.len() < 64 * 64 {
+        return "blur unknown".into();
+    }
+    let pixels = &output.stdout[..64 * 64];
+    let mut sum = 0.0;
+    let mut sum_sq = 0.0;
+    let mut count = 0.0;
+    for y in 1..63 {
+        for x in 1..63 {
+            let at = |dx: isize, dy: isize| {
+                pixels[((y as isize + dy) * 64 + (x as isize + dx)) as usize] as f32
+            };
+            let lap = 4.0 * at(0, 0) - at(-1, 0) - at(1, 0) - at(0, -1) - at(0, 1);
+            sum += lap;
+            sum_sq += lap * lap;
+            count += 1.0;
+        }
+    }
+    let mean = sum / count;
+    let variance = (sum_sq / count) - mean * mean;
+    if variance < 18.0 {
+        "blurry".into()
+    } else {
+        "sharp enough".into()
+    }
+}
+
 fn image_too_small(path: &str) -> bool {
     if path.is_empty() {
         return false;
@@ -1226,7 +1305,13 @@ fn local_photo_layout(photos: &[String]) -> String {
 
 fn place_last_photos(photos: &[String]) -> anyhow::Result<Vec<crate::browse::SceneItem>> {
     let raw = crate::grok::choose_photo_layout(photos)?;
-    parse_photos(&raw, photos)
+    match parse_photos(&raw, photos) {
+        Ok(scene) => Ok(scene),
+        Err(err) => {
+            let again = crate::grok::choose_photo_layout_retry(photos, &err.to_string())?;
+            parse_photos(&again, photos)
+        }
+    }
 }
 
 fn photo_paths_json(photos: &[String]) -> String {
@@ -1253,33 +1338,16 @@ fn parse_photos(raw: &str, photos: &[String]) -> anyhow::Result<Vec<crate::brows
         anyhow::bail!("Grok placed no photos.");
     }
     let mut scene = Vec::new();
-    let images: Vec<String> = items
-        .iter()
-        .enumerate()
-        .map(|(index, item)| {
-            item["image"]
-                .as_str()
-                .filter(|path| !path.is_empty())
-                .map(str::to_string)
-                .or_else(|| photos.get(index).cloned())
-                .unwrap_or_default()
-        })
-        .collect();
+    let images = photos.to_vec();
+    if items.len() < images.len() {
+        anyhow::bail!("The photo layout left a picture out.");
+    }
     for (index, image) in images.into_iter().enumerate() {
         let item = items.get(index).cloned().unwrap_or(serde_json::Value::Null);
         let (x, y, width, height) = sized_image_rect(&item);
         let aspect = photo_aspect(&image);
         let (width, height) = fit_photo_aspect(width, height, aspect);
         let (x, y, width, height) = fit_piece(x, y, width, height)?;
-        let (x, y, width, height) = if check_photo_fill(width, height).is_err() {
-            let (cx, cy, cw, ch) = crate::browse::media_canvas();
-            let (width, height) = fit_photo_aspect(cw, ch, photo_aspect(&image));
-            let x = cx + (index as f32) * 0.018;
-            let y = cy;
-            fit_piece(x, y, width, height)?
-        } else {
-            (x, y, width, height)
-        };
         check_visible(x, y, width, height)?;
         check_photo_fill(width, height)?;
         scene.push(crate::browse::SceneItem {
@@ -1438,11 +1506,23 @@ fn photo_aspect(path: &str) -> f32 {
     let Ok(mut file) = std::fs::File::open(path) else {
         return 1.0;
     };
-    let mut data = vec![0u8; 64 * 1024];
-    let Ok(read) = std::io::Read::read(&mut file, &mut data) else {
-        return 1.0;
-    };
-    data.truncate(read);
+    let mut data = Vec::new();
+    let mut chunk = [0u8; 16 * 1024];
+    loop {
+        let Ok(read) = std::io::Read::read(&mut file, &mut chunk) else {
+            return 1.0;
+        };
+        if read == 0 {
+            break;
+        }
+        data.extend_from_slice(&chunk[..read]);
+        if jpeg_size(&data).is_some() || png_size(&data).is_some() || webp_size(&data).is_some() {
+            break;
+        }
+        if data.len() > 8 * 1024 * 1024 {
+            break;
+        }
+    }
     let Some((width, height)) = jpeg_size(&data).or_else(|| png_size(&data)).or_else(|| webp_size(&data)) else {
         return 1.0;
     };

@@ -12,7 +12,7 @@ pub enum Intent {
     Browse(String),
     Scene(String),
     Video(String),
-    Photos,
+    Photos(String),
     NextPhoto,
     Pause,
     Resume,
@@ -48,7 +48,9 @@ pub fn parse(text: &str) -> Intent {
         other if wants_integration_change(other) => Intent::Integration(text.trim().to_string()),
         other if wants_integration_use(other) => Intent::UseIntegration(text.trim().to_string()),
         other if wants_fullscreen(other) => Intent::Fullscreen,
-        other if wants_photos(other) && !wants_written_piece(other) => Intent::Photos,
+        other if wants_photos(other) && !wants_written_piece(other) => {
+            Intent::Photos(text.trim().to_string())
+        }
         other if wants_video(other) => Intent::Video(text.trim().to_string()),
         other if wants_display(other) => Intent::Scene(text.trim().to_string()),
         other if other.starts_with("browse ") || crate::browse::wants_collection(other) => {
@@ -189,7 +191,10 @@ mod tests {
         assert_eq!(parse("press play"), Intent::Resume);
         assert_eq!(parse("skip"), Intent::Skip);
         assert_eq!(parse("skip ahead"), Intent::Skip);
-        assert_eq!(parse("show me my last photos"), Intent::Photos);
+        assert_eq!(
+            parse("show me my last photos"),
+            Intent::Photos("show me my last photos".into())
+        );
         assert!(matches!(parse("draw a picture of a cat"), Intent::Scene(_)));
         assert_eq!(parse("next"), Intent::NextPhoto);
         assert_eq!(parse(" clear "), Intent::Clear);
