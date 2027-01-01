@@ -7,6 +7,13 @@ pub fn data_dir() -> PathBuf {
     base.join("olu")
 }
 
+pub fn config_dir() -> PathBuf {
+    let base = std::env::var_os("XDG_CONFIG_HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| home().join(".config"));
+    base.join("olu")
+}
+
 pub fn model_dir() -> PathBuf {
     data_dir().join("models")
 }

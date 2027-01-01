@@ -89,7 +89,7 @@ pub fn ensure_local() {
 
 fn prompt(history: &[(String, String)], user: &str) -> String {
     let mut prompt = format!(
-        "You are {NAME}, a spoken desktop companion. Reply with only the words to speak, in one or two short sentences. No markdown, no lists, no code, and do not narrate what you are doing.\n"
+        "You are {NAME}, a spoken desktop companion. Reply with only the words to speak, in one short sentence. Never say you are a language model. No markdown, no lists, no code, and do not narrate what you are doing.\n"
     );
     for (who, line) in history {
         prompt.push_str(who);
@@ -125,6 +125,414 @@ fn local_reply(prompt: &str) -> Result<String> {
         anyhow::bail!("local reply was empty");
     }
     Ok(text)
+}
+
+/// Ask Grok for one embeddable YouTube video. Web search is allowed. The file is not downloaded.
+pub fn choose_youtube(request: &str) -> Result<String> {
+    let prompt = format!(
+        "Find one YouTube video that matches this request. Use web search. Reply with JSON only.\n\
+         Rules:\n\
+         - Pick a real public YouTube video that can be embedded.\n\
+         - id is the 11-character YouTube video id.\n\
+         - url is the normal watch address, https://www.youtube.com/watch?v= followed by that id.\n\
+         - Do not download the video. Do not give a file path.\n\
+         JSON shape: {{\"id\":\"M7lc1UVf-VE\",\"title\":\"title\",\"url\":\"https://www.youtube.com/watch?v=M7lc1UVf-VE\"}}\n\
+         Request: {request}"
+    );
+    let reply = scene_reply(&prompt)?;
+    note_route("grok-4.7 youtube");
+    Ok(reply)
+}
+
+/// Ask Grok what to show in the play area and where. The display is not a fixed layout.
+pub fn choose_scene(request: &str) -> Result<String> {
+    let place_rule = weather_place_rule(request);
+    let _ = crate::grid::tool_json();
+    let prompt = format!(
+         "Place a display on Olu's grid. Read /run/user/1000/olu/grid.json once. Do not search the repo. Reply with JSON only.\n\
+         {place_rule}\
+         Rules:\n\
+         - Place each item on the grid with col, row, col_span, and row_span.\n\
+         - Use the play area: x 0.04 to 0.96, y 0.14 to 0.92. Keep y at least 0.14.\n\
+         - Space text so it can be read. Leave at least one empty cell between separate text pieces. Give text enough rows for the words.\n\
+         - Do not overlap ordinary items. A chart or diagram may overlap other pieces, including labels and marks drawn on it.\n\
+         - Do not cover the lower-left corner where Omi sits small.\n\
+         - Keep every piece fully on the screen. Nothing may cover or clip Omi.\n\
+         - The playground is not limited to articles, diagrams, or weather. Show whatever the request needs.\n\
+         - You may use any kind name. Include text, an image path, or a shape when that helps.\n\
+         - A written piece, such as a letter, note, or other document, can be shown as a readable text window. Write the document text into the text field. Choose a layout that is easy to read. There is no fixed letter template.\n\
+         - If the request asks for a picture in that document, put the image path or picture on the same item, or beside the text. Keep the page balanced, with the picture and the words both fully visible.\n\
+         - Motion on the Olu desktop is none, drift, pulse, rise, or spin. Use drift, pulse, rise, or spin on a chart mark or diagram piece when movement helps. Leave ordinary text still.\n\
+         - Small marks are allowed, down to about 0.02 of the screen, as long as each item stays inside the play area.\n\
+         - A picture, diagram, or other media piece should fill the open desktop. Leave only the top marks, the Olu icon, and the drop shadow. Do not leave a wide empty margin around the asset.\n\
+         - Do not use a fixed layout for any subject. Invent the display that best conveys the answer.\n\
+         - News articles are separate pieces. One subject, such as weather, is one organized display: keep related facts together and aligned. Do not scatter one subject like news articles.\n\
+         - If you need current facts, use web search. Do not run shell commands.\n\
+         - Reply with the JSON object only. Do not write any sentence before or after it.\n\
+         {place_rule}\
+         - Shapes the screen can draw: circle, rect, line, cloud, drop, sun, moon. Use an image path when a picture should show.\n\
+         - For a diagram or chart, make your own SVG. Put the SVG markup in the image field, or a path to an SVG file. Set kind to chart, graph, or diagram. Theme colors are optional for an imported diagram. That is not a hard rule.\n\
+         - Each item becomes its own floating Hyprland window over the Olu desktop. Place and resize with col, row, col_span, and row_span. The desktop maps that to the window at once.\n\
+         - Windows have no title bar and no border. The desktop adds the drop shadow. Do not ask for a shadow or describe how to draw one.\n\
+         - Fade in and fade out are automatic. Say next to carousel photos.\n\
+         - Omi stays fully visible unless the request asked for fullscreen.\n\
+         - Finish the diagram in this reply. If a lookup takes too long, draw a short labeled example instead of stopping without JSON.\n\
+         JSON shape: {{\"items\":[{{\"kind\":\"text\",\"text\":\"Monday 24\",\"shape\":\"\",\"image\":\"\",\"motion\":\"none\",\"col\":1,\"row\":1,\"col_span\":3,\"row_span\":1}}]}}\n\
+         Request: {request}"
+    );
+    let reply = scene_reply(&prompt)?;
+    note_route("grok-4.7 scene");
+    Ok(reply)
+}
+
+fn weather_place_rule(request: &str) -> String {
+    let lower = request.to_ascii_lowercase();
+    if !lower.contains("weather")
+        && !lower.contains("forecast")
+        && !lower.contains("rain")
+    {
+        return String::new();
+    }
+    let place = crate::place::computer_place();
+    let _ = std::fs::write(crate::paths::runtime_dir().join("place"), &place);
+    if place == "unknown" {
+        "The place for this computer is unknown. Say the place is unknown. Do not invent a place from the username, home path, or hostname.\n".into()
+    } else {
+        format!(
+            "The place for this computer is {place}. Use that place. Do not choose a place from the username, home path, or hostname.\n"
+        )
+    }
+}
+
+/// Ask Grok to place the last photos. Overlap is allowed for a photo stack.
+pub fn choose_photo_layout(photos: &[String]) -> Result<String> {
+    let _ = crate::grid::tool_json();
+    let mut prompt = String::from(
+        "Place these photos on Olu's grid. Read /run/user/1000/olu/grid.json once. Do not search the repo. Reply with JSON only.\n\
+         Overlap is allowed. Fill the open desktop with each photo. Leave only the top marks, the Olu icon, and the drop shadow.\n\
+         Each photo is its own floating Hyprland window. Place and resize with col, row, col_span, and row_span. Next brings the next photo forward.\n\
+         Do not leave a wide empty margin around the photos. Offset the photos a little so more than one photo stays visible.\n\
+         Keep every photo fully on the screen. Do not cover or clip Olu. Leave columns 0-1 and rows 6-7 empty.\n\
+         JSON shape: {\"items\":[{\"kind\":\"image\",\"image\":\"/path.jpg\",\"col\":1,\"row\":0,\"col_span\":10,\"row_span\":6}]}\n\
+         Photos:\n",
+    );
+    for (index, photo) in photos.iter().enumerate() {
+        prompt.push_str(&format!("{index}: {photo}\n"));
+    }
+    let reply = reasoning_with_tools(&prompt)?;
+    note_route("grok-4.7 photos");
+    Ok(reply)
+}
+
+/// Ask Grok where a reply or other text should sit in the play area.
+pub fn choose_text_place(text: &str) -> Result<String> {
+    let prompt = format!(
+        "You are placing one piece of text in Olu's play area. You decide the place. Reply with JSON only, no markdown.\n\
+         Rules:\n\
+         - x, y, and width are fractions of the screen, from 0 to 1.\n\
+         - Keep y at least 0.14 so the text is not against the top marks.\n\
+         - Keep the text inside x 0.04 to 0.96 and y 0.14 to 0.92.\n\
+         - Do not cover the lower-left corner where Omi sits.\n\
+         JSON shape: {{\"x\":0.34,\"y\":0.42,\"width\":0.36}}\n\
+         Text: {text}"
+    );
+    let reply = reasoning_with_tools(&prompt)?;
+    note_route("grok-4.7 layout");
+    Ok(reply)
+}
+
+/// Ask Grok which articles to show and where they go. The caller checks the rules.
+pub fn choose_article_layout(articles: &[crate::browse::Article]) -> Result<String> {
+    let _ = crate::grid::tool_json();
+    let mut prompt = String::from(
+        "Place articles on Olu's grid. Read /run/user/1000/olu/grid.json once. Open each image file. Do not search the repo. Reply with JSON only.\n\
+         Rules:\n",
+    );
+    prompt.push_str(
+        "- Choose 3 or 4 articles from the list, by index.\n\
+         - Place each one on the grid with col, row, col_span, and row_span.\n\
+         - An article with an image should span enough cells for the picture to stay clear and large, at least 8 columns by 4 rows when the article has a picture.\n\
+         - Keep y at least 0.14 so nothing sits against the top marks.\n\
+         - Keep every item inside x 0.04 to 0.96 and y 0.14 to 0.92.\n\
+         - Leave clear space between items. Do not overlap them.\n\
+         - Do not place an item over the lower-left corner, where Omi sits small: x under 0.20 and y over 0.78.\n\
+         - image_side is left or right: the corner of the text where the image sits. Text wraps beside the image and continues under it.\n\
+         - Open each image file and judge it. If an image is unworthy or too blurry, set use_image to false and still show that article as text.\n\
+         - Do not leave an article out because its image is bad. Leave out the image only.\n\
+         JSON shape: {\"articles\":[{\"index\":0,\"col\":0,\"row\":0,\"col_span\":6,\"row_span\":4,\"image_side\":\"left\",\"use_image\":true}]}\n\
+         Articles:\n",
+    );
+    for (index, article) in articles.iter().enumerate() {
+        prompt.push_str(&format!(
+            "{index}: image_file={} text={}\n",
+            if article.image.is_empty() {
+                "none".to_string()
+            } else {
+                article.image.clone()
+            },
+            article.text
+        ));
+    }
+    let text = reasoning_with_tools(&prompt)?;
+    note_route("grok-4.7 layout");
+    Ok(text)
+}
+
+fn scene_reply(prompt: &str) -> Result<String> {
+    let started = Instant::now();
+    let out = Command::new("grok")
+        .args([
+            "-m",
+            REASONING_MODEL,
+            "--reasoning-effort",
+            "low",
+            "-p",
+            prompt,
+            "--output-format",
+            "plain",
+            "--max-turns",
+            "8",
+            "--permission-mode",
+            "dontAsk",
+            "--no-memory",
+            "--no-subagents",
+        ])
+        .output()
+        .context("start grok")?;
+    if !out.status.success() {
+        let err = String::from_utf8_lossy(&out.stderr);
+        anyhow::bail!("grok failed: {err}");
+    }
+    let text = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    if text.is_empty() {
+        anyhow::bail!("grok returned no text");
+    }
+    let _ = std::fs::write(
+        crate::paths::runtime_dir().join("place-ms"),
+        started.elapsed().as_millis().to_string(),
+    );
+    Ok(text)
+}
+
+fn reasoning_with_tools(prompt: &str) -> Result<String> {
+    let started = Instant::now();
+    let out = Command::new("grok")
+        .args([
+            "-m",
+            REASONING_MODEL,
+            "--reasoning-effort",
+            "low",
+            "-p",
+            prompt,
+            "--disable-web-search",
+            "--output-format",
+            "plain",
+            "--max-turns",
+            "8",
+            "--permission-mode",
+            "dontAsk",
+            "--no-memory",
+            "--no-subagents",
+        ])
+        .output()
+        .context("start grok")?;
+    if !out.status.success() {
+        let err = String::from_utf8_lossy(&out.stderr);
+        anyhow::bail!("grok failed: {err}");
+    }
+    let text = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    if text.is_empty() {
+        anyhow::bail!("grok returned no text");
+    }
+    let _ = std::fs::write(
+        crate::paths::runtime_dir().join("place-ms"),
+        started.elapsed().as_millis().to_string(),
+    );
+    Ok(text)
+}
+
+/// Let the agent change Olu settings. It must find the integration on this computer
+/// and add it through `olu settings`. No app is named here.
+pub fn change_settings(request: &str) -> Result<String> {
+    if let Ok(fixed) = std::env::var("OLU_TEST_SETTINGS") {
+        return Ok(fixed);
+    }
+    let exe = std::env::current_exe().context("olu path")?;
+    let exe = exe.display();
+    let home = std::env::var("HOME").unwrap_or_else(|_| "/".into());
+    let system = format!(
+        "You change Olu settings. Finish the request in this run. Do not stop to ask for approval.\n\
+         Integrations live under Olu Settings. An integration is an MCP server or a CLI already on this computer.\n\
+         Change settings only by running this program:\n\
+         {exe} settings --help\n\
+         {exe} settings\n\
+         Read that help, then search this computer for a real MCP server or CLI that matches the request.\n\
+         A command may be on PATH or an absolute path that exists. Do not invent a command, path, or app name.\n\
+         Do not use a built-in list. None is provided.\n\
+         If you find one match, add it with `{exe} settings integrations add`.\n\
+         If several match, add the one that clearly fits the request. If none match, add nothing.\n\
+         After adding, run `{exe} settings` and confirm the integration is listed.\n\
+         Do not send email. Do not open a mail app. Do not change the microphone or the voice.\n\
+         Do not edit the settings file yourself.\n\
+         Reply with one short sentence."
+    );
+    let prompt = format!("Request: {request}");
+    let out = Command::new("grok")
+        .args([
+            "-m",
+            REASONING_MODEL,
+            "--reasoning-effort",
+            "low",
+            "--system-prompt-override",
+            &system,
+            "-p",
+            &prompt,
+            "--output-format",
+            "plain",
+            "--max-turns",
+            "16",
+            "--permission-mode",
+            "bypassPermissions",
+            "--always-approve",
+            "--no-memory",
+            "--no-subagents",
+            "--disable-web-search",
+            "--cwd",
+            &home,
+        ])
+        .output()
+        .context("start grok")?;
+    if !out.status.success() {
+        let err = String::from_utf8_lossy(&out.stderr);
+        anyhow::bail!("grok failed: {err}");
+    }
+    let text = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    if text.is_empty() {
+        anyhow::bail!("grok returned no text");
+    }
+    note_route("grok-4.7 settings");
+    Ok(text)
+}
+
+/// Use an integration the person already added, then return a desktop display.
+/// The integrations come from settings. No app is named here.
+pub fn use_integration(request: &str, installed: &[crate::settings::Integration]) -> Result<String> {
+    let exe = std::env::current_exe().context("olu path")?;
+    let exe = exe.display();
+    let grid = crate::grid::tool_json();
+    let listed = serde_json::to_string_pretty(installed).unwrap_or_else(|_| "[]".into());
+    let work = prepare_integration_workspace(installed)?;
+    let system = format!(
+        "You use an Olu integration that is already added. Finish the request in this run. Do not stop to ask for approval.\n\
+         Use only these added integrations:\n{listed}\n\
+         For a CLI, run it only with:\n\
+         {exe} settings integrations run --name NAME -- ARG...\n\
+         Read that command's help if you need the arguments. Do not invent a command or path.\n\
+         For an MCP server, use the MCP tools from that added server.\n\
+         Do not use any other MCP server or app.\n\
+         Read only. Do not send mail. Do not archive, trash, or change messages.\n\
+         Put the real result on Olu's grid. Reply with JSON only.\n\
+         Grid: {grid}\n\
+         Rules:\n\
+         - Place each item with col, row, col_span, and row_span.\n\
+         - Keep y at least 0.14. Keep every piece fully on the screen. Do not cover Omi.\n\
+         - Show the retrieved result as readable text. Do not invent messages or documents.\n\
+         - If no added integration fits, reply with JSON that has an empty items list and say so in spoken.\n\
+         JSON shape: {{\"spoken\":\"Here it is.\",\"items\":[{{\"kind\":\"text\",\"text\":\"retrieved text\",\"shape\":\"\",\"image\":\"\",\"motion\":\"none\",\"col\":1,\"row\":1,\"col_span\":8,\"row_span\":4}}]}}\n"
+    );
+    let prompt = format!("Request: {request}");
+    let mut cmd = Command::new("grok");
+    cmd.args([
+        "-m",
+        REASONING_MODEL,
+        "--reasoning-effort",
+        "low",
+        "--system-prompt-override",
+        &system,
+        "-p",
+        &prompt,
+        "--output-format",
+        "plain",
+        "--max-turns",
+        "16",
+        "--permission-mode",
+        "bypassPermissions",
+        "--always-approve",
+        "--no-memory",
+        "--no-subagents",
+        "--disable-web-search",
+        "--cwd",
+        work.to_str().unwrap_or("/"),
+    ]);
+    let out = cmd.output().context("start grok")?;
+    let _ = std::fs::remove_dir_all(&work);
+    if !out.status.success() {
+        let err = String::from_utf8_lossy(&out.stderr);
+        anyhow::bail!("grok failed: {err}");
+    }
+    let text = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    if text.is_empty() {
+        anyhow::bail!("grok returned no text");
+    }
+    note_route("grok-4.7 integration");
+    Ok(text)
+}
+
+fn prepare_integration_workspace(installed: &[crate::settings::Integration]) -> Result<std::path::PathBuf> {
+    let dir = crate::paths::repo_root().join("dest/integration-run");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join(".grok"))?;
+    let mcp: Vec<&crate::settings::Integration> = installed
+        .iter()
+        .filter(|item| item.kind == "mcp")
+        .collect();
+    if !mcp.is_empty() {
+        let mut toml = String::new();
+        for item in mcp {
+            let key = mcp_key(&item.name);
+            toml.push_str(&format!("[mcp_servers.{key}]\n"));
+            if !item.url.is_empty() {
+                toml.push_str(&format!("url = \"{}\"\n", toml_escape(&item.url)));
+            }
+            if !item.command.is_empty() {
+                toml.push_str(&format!("command = \"{}\"\n", toml_escape(&item.command)));
+            }
+            if !item.args.is_empty() {
+                let args = item
+                    .args
+                    .iter()
+                    .map(|arg| format!("\"{}\"", toml_escape(arg)))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                toml.push_str(&format!("args = [{args}]\n"));
+            }
+            toml.push_str("enabled = true\n\n");
+        }
+        std::fs::write(dir.join(".grok/config.toml"), toml)?;
+    }
+    Ok(dir)
+}
+
+fn mcp_key(name: &str) -> String {
+    let key: String = name
+        .chars()
+        .map(|ch| {
+            if ch.is_ascii_alphanumeric() {
+                ch.to_ascii_lowercase()
+            } else {
+                '-'
+            }
+        })
+        .collect();
+    if key.is_empty() {
+        "integration".into()
+    } else {
+        key
+    }
+}
+
+fn toml_escape(value: &str) -> String {
+    value.replace('\\', "\\\\").replace('"', "\\\"")
 }
 
 fn reasoning_reply(prompt: &str) -> Result<String> {

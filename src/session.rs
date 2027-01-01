@@ -13,6 +13,19 @@ pub struct View {
     pub name: String,
     pub mode: String,
     pub text: String,
+    pub articles: Vec<crate::browse::Article>,
+    pub scene: Vec<crate::browse::SceneItem>,
+    pub video: String,
+    pub video_state: String,
+    pub video_muted: bool,
+    pub video_fullscreen: bool,
+    pub video_command: String,
+    pub video_command_seq: u64,
+    pub video_frame: String,
+    pub video_frame_seq: u64,
+    pub place_x: f32,
+    pub place_y: f32,
+    pub place_width: f32,
     pub reaction: String,
     pub voice_down: bool,
     pub bouncing: bool,
@@ -33,6 +46,9 @@ struct Inner {
     last_failure: Option<String>,
     previous_workspace: Option<i64>,
     mic_pick: bool,
+    settings_open: bool,
+    photo_index: usize,
+    last_video_request: String,
 }
 
 pub struct Session {
@@ -58,6 +74,19 @@ impl Session {
                     } else {
                         String::new()
                     },
+                    articles: Vec::new(),
+                    scene: Vec::new(),
+                    video: String::new(),
+                    video_state: String::new(),
+                    video_muted: false,
+                    video_fullscreen: false,
+                    video_command: String::new(),
+                    video_command_seq: 0,
+                    video_frame: String::new(),
+                    video_frame_seq: 0,
+                    place_x: 0.0,
+                    place_y: 0.0,
+                    place_width: 0.0,
                     reaction: String::new(),
                     voice_down,
                     bouncing: false,
@@ -75,6 +104,9 @@ impl Session {
                 last_failure: None,
                 previous_workspace: crate::workspace::active_workspace().ok(),
                 mic_pick: false,
+                settings_open: false,
+                photo_index: 0,
+                last_video_request: String::new(),
             }),
             player: Player::new(),
             voice: Mutex::new(voice),
@@ -86,15 +118,23 @@ impl Session {
 
     pub fn view(&self) -> View {
         let mut view = self.inner.lock().expect("session").view.clone();
-        view.mic_live = self.mic_live.load(Ordering::SeqCst);
-        view.mic_missing = self.mic_missing.load(Ordering::SeqCst);
-        view.mic_level = self.mic_level.load(Ordering::SeqCst) as f32 / 1000.0;
+        if let Some((live, level)) = crate::mic::read_meter() {
+            view.mic_live = live;
+            view.mic_missing = !live;
+            view.mic_level = level;
+        } else {
+            view.mic_live = self.mic_live.load(Ordering::SeqCst);
+            view.mic_missing = self.mic_missing.load(Ordering::SeqCst);
+            view.mic_level = self.mic_level.load(Ordering::SeqCst) as f32 / 1000.0;
+        }
         let theme = crate::theme::Theme::load();
         view.background = theme.background;
         view.panel = theme.panel;
         view.accent = theme.accent;
         view.foreground = theme.foreground;
         view.font = theme.font;
+        let playing = !view.video.is_empty() && view.video_state == "playing";
+        crate::playback::write_video_flag(playing, view.video_muted);
         view
     }
 
@@ -111,6 +151,11 @@ impl Session {
         let mut inner = self.inner.lock().expect("session");
         inner.view.mic_live = live;
         inner.view.mic_missing = !live;
+    }
+
+    pub fn set_mode(&self, mode: &str) {
+        let mut inner = self.inner.lock().expect("session");
+        inner.view.mode = mode.to_string();
     }
 
     pub fn set_mic_level(&self, level: f32) {
@@ -145,23 +190,35 @@ impl Session {
             let mut inner = self.inner.lock().expect("session");
             inner.view.mode = "idle".into();
             inner.view.text.clear();
+            inner.view.articles.clear();
+            inner.view.scene.clear();
+            inner.view.video.clear();
+            inner.view.video_state.clear();
+            inner.view.video_frame.clear();
+            inner.view.video_fullscreen = false;
         }
+        crate::youtube_view::stop();
+        crate::float::clear();
+        self.player.begin_talk();
         self.speak_answer(&line);
+        self.player.end_talk();
         let voice_down = self.inner.lock().expect("session").view.voice_down;
         if !voice_down {
             let backend = std::fs::read_to_string(crate::paths::runtime_dir().join("last-voice"))
                 .unwrap_or_default();
             let _ = std::fs::write(crate::paths::runtime_dir().join("greeted"), backend.trim());
             let mut inner = self.inner.lock().expect("session");
-            inner.view.text.clear();
-            inner.view.mode = "idle".into();
+            // Keep the greeting on screen until the next line arrives.
+            inner.view.mode = "listening".into();
         }
     }
 
     fn speak_lines(&self, answer: &str) {
         let lines = spoken_lines(answer);
+        self.player.begin_talk();
         if lines.is_empty() {
             self.speak_answer(answer);
+            self.player.end_talk();
             return;
         }
         for index in 0..lines.len() {
@@ -171,6 +228,7 @@ impl Session {
                 break;
             }
         }
+        self.player.end_talk();
     }
 
     fn player_stopped(&self) -> bool {
@@ -178,6 +236,13 @@ impl Session {
     }
 
     fn speak_answer(&self, line: &str) {
+        {
+            let mut inner = self.inner.lock().expect("session");
+            inner.view.voice_down = false;
+            inner.view.mode = "speaking".into();
+            inner.view.text = line.to_string();
+        }
+        let _ = std::fs::write(crate::paths::runtime_dir().join("last-spoken"), line);
         let spoken = {
             let voice = self.voice.lock().expect("voice");
             match voice.as_ref() {
@@ -196,7 +261,7 @@ impl Session {
                 {
                     let mut inner = self.inner.lock().expect("session");
                     inner.view.voice_down = false;
-                    inner.view.mode = "idle".into();
+                    inner.view.mode = "speaking".into();
                     inner.view.text = line.to_string();
                 }
                 let _ = std::fs::write(crate::paths::runtime_dir().join("last-voice"), &backend);
@@ -229,8 +294,66 @@ impl Session {
                 let mut inner = self.inner.lock().expect("session");
                 inner.view.mode = "listening".into();
                 inner.view.reaction.clear();
+                if !inner.view.video.is_empty() {
+                    inner.view.video_state = "stopped".into();
+                    inner.view.video_fullscreen = false;
+                    Self::note_video_command(&mut inner.view, "stop");
+                    inner.view.video_frame.clear();
+                    crate::youtube_view::stop();
+                    crate::float::clear();
+                }
                 "stopped".into()
             }
+            Intent::Pause => {
+                let mut inner = self.inner.lock().expect("session");
+                if inner.view.video.is_empty() {
+                    return "nothing is playing".into();
+                }
+                inner.view.video_state = "paused".into();
+                Self::note_video_command(&mut inner.view, "pause");
+                let _ = crate::youtube_view::command("pause");
+                "paused".into()
+            }
+            Intent::Resume => {
+                let mut inner = self.inner.lock().expect("session");
+                if inner.view.video.is_empty() {
+                    let request = inner.last_video_request.clone();
+                    drop(inner);
+                    return self.play_video(&request);
+                }
+                inner.view.video_state = "playing".into();
+                Self::note_video_command(&mut inner.view, "play");
+                let _ = crate::youtube_view::command("play");
+                "playing".into()
+            }
+            Intent::Skip => {
+                let mut inner = self.inner.lock().expect("session");
+                if inner.view.video.is_empty() || inner.view.video_state == "stopped" {
+                    return "nothing is playing".into();
+                }
+                Self::note_video_command(&mut inner.view, "skip");
+                let _ = crate::youtube_view::command("skip");
+                "skipped".into()
+            }
+            Intent::Video(request) => self.play_video(&request),
+            Intent::Fullscreen => {
+                let mut inner = self.inner.lock().expect("session");
+                let video_up = !inner.view.video.is_empty() && inner.view.video_state != "stopped";
+                let asset_up = !inner.view.scene.is_empty() || !inner.view.articles.is_empty();
+                if !video_up && !asset_up {
+                    return "nothing to show".into();
+                }
+                inner.view.video_fullscreen = true;
+                drop(inner);
+                if video_up {
+                    let _ = crate::youtube_view::fullscreen();
+                } else {
+                    let _ = crate::float::fullscreen();
+                }
+                "fullscreen".into()
+            }
+            Intent::Photos => self.show_photos(),
+            Intent::NextPhoto => self.next_photo(),
             Intent::Clear => {
                 self.player.cut();
                 let mut inner = self.inner.lock().expect("session");
@@ -239,6 +362,17 @@ impl Session {
                 inner.view.reaction.clear();
                 inner.view.bouncing = false;
                 inner.view.password = false;
+                inner.settings_open = false;
+                inner.mic_pick = false;
+                inner.view.articles.clear();
+                inner.view.scene.clear();
+                inner.view.video.clear();
+                inner.view.video_state.clear();
+                inner.view.video_frame.clear();
+                inner.view.video_fullscreen = false;
+                Self::note_video_command(&mut inner.view, "stop");
+                crate::youtube_view::stop();
+                crate::float::clear();
                 inner.view.text = if inner.view.voice_down {
                     "Voice is down.\nCheck the speakers, then say try again.".into()
                 } else {
@@ -260,7 +394,9 @@ impl Session {
                 inner.view.mode = "idle".into();
                 inner.view.text.clone()
             }
-            Intent::Settings => self.offer_mics(),
+            Intent::Settings => self.open_settings(),
+            Intent::Integration(request) => self.change_integrations(&request),
+            Intent::UseIntegration(request) => self.use_integration(&request),
             Intent::TakeNote => {
                 let mut inner = self.inner.lock().expect("session");
                 inner.view.mode = "listening".into();
@@ -280,7 +416,6 @@ impl Session {
                 };
                 inner.view.text.clone()
             }
-            Intent::Email => self.email(),
             Intent::Password => {
                 let mut inner = self.inner.lock().expect("session");
                 inner.view.password = true;
@@ -297,10 +432,15 @@ impl Session {
                 self.inner.lock().expect("session").view.text.clear();
                 reply
             }
-            Intent::Browse(query) => {
-                self.talk(&format!("Summarize this for reading aloud, briefly: {query}"))
-            }
+            Intent::Scene(query) => self.show_scene(&query),
+            Intent::Browse(query) => self.collect_page(&query),
             Intent::Talk(line) => {
+                if self.inner.lock().expect("session").settings_open {
+                    return self.change_setting(&line);
+                }
+                if crate::browse::wants_collection(&line) {
+                    return self.collect_page(&line);
+                }
                 if self.inner.lock().expect("session").mic_pick {
                     return self.choose_mic(&line);
                 }
@@ -323,6 +463,390 @@ impl Session {
                 self.talk(&line)
             }
         }
+    }
+
+    fn show_photos(&self) -> String {
+        {
+            let mut inner = self.inner.lock().expect("session");
+            inner.view.mode = "thinking".into();
+            inner.view.text = crate::grok::THINK_NOTICE.into();
+        }
+        let photos = match crate::photos::last_five() {
+            Ok(photos) if !photos.is_empty() => photos,
+            Ok(_) => return self.photo_error("No photos in the folder."),
+            Err(err) => return self.photo_error(&err.to_string()),
+        };
+        match place_last_photos(&photos) {
+            Ok(items) => {
+                let mut inner = self.inner.lock().expect("session");
+                inner.view.mode = "listening".into();
+                inner.view.text.clear();
+                inner.view.articles.clear();
+                inner.view.video.clear();
+                inner.view.video_state.clear();
+                inner.view.video_fullscreen = false;
+                inner.view.scene = items.clone();
+                inner.photo_index = 0;
+                drop(inner);
+                crate::youtube_view::stop();
+                if let Err(err) = crate::float::show_scene(&items) {
+                    return self.photo_error(&err.to_string());
+                }
+                "photos".into()
+            }
+            Err(err) => self.photo_error(&err.to_string()),
+        }
+    }
+
+    fn next_photo(&self) -> String {
+        let mut inner = self.inner.lock().expect("session");
+        if inner.view.scene.is_empty() || inner.view.scene.iter().all(|item| item.image.is_empty()) {
+            return "no photos".into();
+        }
+        inner.photo_index = (inner.photo_index + 1) % inner.view.scene.len();
+        let front = inner.photo_index;
+        for (index, item) in inner.view.scene.iter_mut().enumerate() {
+            item.z = if index == front { 2 } else { 1 };
+        }
+        drop(inner);
+        let _ = crate::float::next_photo();
+        "next".into()
+    }
+
+    fn photo_error(&self, message: &str) -> String {
+        let mut inner = self.inner.lock().expect("session");
+        inner.view.mode = "confused".into();
+        inner.view.text = message.to_string();
+        message.to_string()
+    }
+
+    fn note_video_command(view: &mut View, command: &str) {
+        view.video_command = command.to_string();
+        view.video_command_seq = view.video_command_seq.saturating_add(1);
+    }
+
+    fn play_video(&self, request: &str) -> String {
+        {
+            let mut inner = self.inner.lock().expect("session");
+            inner.view.mode = "working".into();
+            inner.view.text = "Pulling the video.".into();
+            if !request.trim().is_empty() {
+                inner.last_video_request = request.to_string();
+            }
+        }
+        let muted = std::env::var_os("OLU_SILENT").is_some()
+            || crate::paths::runtime_dir().join("silent").exists();
+        let pulled = if crate::video::wants_youtube(request) {
+            crate::video::youtube_embed(request, muted)
+        } else {
+            crate::video::pull()
+        };
+        match pulled {
+            Ok(path) => {
+                let fullscreen = request.to_ascii_lowercase().contains("full screen")
+                    || request.to_ascii_lowercase().contains("fullscreen");
+                if let Err(err) = crate::youtube_view::show(&path, muted, fullscreen) {
+                    let message = err.to_string();
+                    let mut inner = self.inner.lock().expect("session");
+                    inner.view.mode = "confused".into();
+                    inner.view.text = message.clone();
+                    return message;
+                }
+                let mut inner = self.inner.lock().expect("session");
+                inner.view.mode = "listening".into();
+                inner.view.text.clear();
+                inner.view.articles.clear();
+                inner.view.scene.clear();
+                inner.view.video = path;
+                inner.view.video_frame.clear();
+                inner.view.video_state = "playing".into();
+                inner.view.video_muted = muted;
+                inner.view.video_fullscreen = fullscreen;
+                Self::note_video_command(&mut inner.view, "play");
+                "playing".into()
+            }
+            Err(err) => {
+                let message = err.to_string();
+                let mut inner = self.inner.lock().expect("session");
+                inner.view.mode = "confused".into();
+                inner.view.text = message.clone();
+                message
+            }
+        }
+    }
+
+    fn show_scene(&self, request: &str) -> String {
+        {
+            let mut inner = self.inner.lock().expect("session");
+            inner.view.mode = "thinking".into();
+            inner.view.text = crate::grok::THINK_NOTICE.into();
+        }
+        if std::env::var_os("OLU_TEST_REPLY").is_none() {
+            self.speak_answer(crate::grok::THINK_NOTICE);
+        }
+        match crate::grok::choose_scene(request).and_then(|raw| parse_scene(&raw)) {
+            Ok(items) => {
+                let spoken = "Here it is.";
+                self.speak_answer(spoken);
+                let mut inner = self.inner.lock().expect("session");
+                inner.view.mode = "listening".into();
+                inner.view.text.clear();
+                inner.view.articles.clear();
+                inner.view.scene = items.clone();
+                drop(inner);
+                crate::youtube_view::stop();
+                if let Err(err) = crate::float::show_scene(&items) {
+                    let message = err.to_string();
+                    let mut inner = self.inner.lock().expect("session");
+                    inner.view.mode = "confused".into();
+                    inner.view.text = message.clone();
+                    return message;
+                }
+                spoken.into()
+            }
+            Err(err) => {
+                let message = err.to_string();
+                let mut inner = self.inner.lock().expect("session");
+                inner.view.mode = "confused".into();
+                inner.view.text = message.clone();
+                message
+            }
+        }
+    }
+
+    fn collect_page(&self, request: &str) -> String {
+        {
+            let mut inner = self.inner.lock().expect("session");
+            inner.view.mode = "working".into();
+            inner.view.text = "Collecting.".into();
+        }
+        match crate::browse::collect_articles(request) {
+            Ok(cards) => {
+                if std::env::var_os("OLU_TEST_REPLY").is_none() {
+                    self.speak_answer(crate::grok::THINK_NOTICE);
+                }
+                match Self::place_articles(&cards) {
+                    Ok(placed) => {
+                        let text = placed
+                            .iter()
+                            .map(|card| card.text.as_str())
+                            .collect::<Vec<_>>()
+                            .join("\n");
+                        let spoken = "Here is the news.";
+                        self.speak_answer(spoken);
+                        let mut inner = self.inner.lock().expect("session");
+                        inner.view.mode = "listening".into();
+                        inner.view.text.clear();
+                        inner.view.scene.clear();
+                        inner.view.articles = placed.clone();
+                        drop(inner);
+                        crate::youtube_view::stop();
+                        if let Err(err) = crate::float::show_articles(&placed) {
+                            let message = err.to_string();
+                            let mut inner = self.inner.lock().expect("session");
+                            inner.view.mode = "confused".into();
+                            inner.view.text = message.clone();
+                            return message;
+                        }
+                        text
+                    }
+                    Err(err) => {
+                        let message = err.to_string();
+                        let mut inner = self.inner.lock().expect("session");
+                        inner.view.mode = "confused".into();
+                        inner.view.text = message.clone();
+                        message
+                    }
+                }
+            }
+            Err(err) => {
+                let message = err.to_string();
+                let mut inner = self.inner.lock().expect("session");
+                inner.view.mode = "confused".into();
+                inner.view.text = message.clone();
+                message
+            }
+        }
+    }
+
+    fn place_reply(&self, text: &str) -> anyhow::Result<()> {
+        if std::env::var_os("OLU_TEST_REPLY").is_some() {
+            return Ok(());
+        }
+        let raw = crate::grok::choose_text_place(text)?;
+        let json = extract_json(&raw)?;
+        let parsed: serde_json::Value = serde_json::from_str(&json)?;
+        let x = parsed["x"].as_f64().unwrap_or(-1.0) as f32;
+        let y = parsed["y"].as_f64().unwrap_or(-1.0) as f32;
+        let width = parsed["width"].as_f64().unwrap_or(-1.0) as f32;
+        let (x, y, width, height) = fit_piece(x, y, width, 0.16)?;
+        check_visible(x, y, width, height)?;
+        let mut inner = self.inner.lock().expect("session");
+        inner.view.place_x = x;
+        inner.view.place_y = y;
+        inner.view.place_width = width;
+        Ok(())
+    }
+
+    fn place_articles(cards: &[crate::browse::Article]) -> anyhow::Result<Vec<crate::browse::Article>> {
+        let raw = crate::grok::choose_article_layout(cards)?;
+        let _ = std::fs::write(crate::paths::runtime_dir().join("layout.json"), &raw);
+        let json = extract_json(&raw)?;
+        let parsed: serde_json::Value = serde_json::from_str(&json)?;
+        let chosen = parsed["articles"]
+            .as_array()
+            .ok_or_else(|| anyhow::anyhow!("Grok did not choose articles."))?;
+        if !(3..=4).contains(&chosen.len()) {
+            anyhow::bail!("Grok must choose 3 or 4 articles.");
+        }
+        let mut used_index = std::collections::HashSet::new();
+        let mut placed = Vec::new();
+        for item in chosen {
+            let index = item["index"].as_u64().ok_or_else(|| anyhow::anyhow!("Grok left out an article index."))? as usize;
+            let side = item["image_side"].as_str().unwrap_or("left").to_string();
+            let use_image = item["use_image"].as_bool().unwrap_or(false);
+            let (x, y, width, height) = scene_rect(item);
+            let need = height.max(article_height(width));
+            let y = if y + need > crate::browse::PLAY_BOTTOM {
+                (crate::browse::PLAY_BOTTOM - need).max(crate::browse::PLAY_TOP)
+            } else {
+                y
+            };
+            let (x, y, width, _) = fit_piece(x, y, width, need)?;
+            if index >= cards.len() || !used_index.insert(index) {
+                anyhow::bail!("Grok chose an article that is not available.");
+            }
+            if side != "left" && side != "right" {
+                anyhow::bail!("Grok chose an image corner that is not allowed.");
+            }
+            check_place(x, y, width, &placed)?;
+            let mut article = cards[index].clone();
+            article.image_side = side;
+            article.x = x;
+            article.y = y;
+            article.width = width;
+            if !use_image || image_too_small(&article.image) {
+                article.image.clear();
+            }
+            placed.push(article);
+        }
+        Ok(placed)
+    }
+
+    fn open_settings(&self) -> String {
+        let list = settings_list();
+        {
+            let mut inner = self.inner.lock().expect("session");
+            inner.settings_open = true;
+            inner.mic_pick = false;
+            inner.view.mode = "listening".into();
+            inner.view.text = list.clone();
+        }
+        let spoken = "Which setting?";
+        self.speak_answer(spoken);
+        self.inner.lock().expect("session").view.text = list;
+        spoken.into()
+    }
+
+    fn use_integration(&self, request: &str) -> String {
+        let installed = crate::settings::integrations();
+        if installed.is_empty() {
+            let spoken = "No integration is added.";
+            {
+                let mut inner = self.inner.lock().expect("session");
+                inner.view.mode = "listening".into();
+                inner.view.text = spoken.into();
+            }
+            self.speak_answer(spoken);
+            return spoken.into();
+        }
+        {
+            let mut inner = self.inner.lock().expect("session");
+            inner.view.mode = "working".into();
+            inner.view.text = "Looking.".into();
+        }
+        if std::env::var_os("OLU_TEST_REPLY").is_none() {
+            self.speak_answer("I will use the added integration.");
+        }
+        match crate::grok::use_integration(request, &installed).and_then(|raw| parse_scene(&raw)) {
+            Ok(items) => {
+                let spoken = "Here it is.";
+                self.speak_answer(spoken);
+                let mut inner = self.inner.lock().expect("session");
+                inner.view.mode = "listening".into();
+                inner.view.text.clear();
+                inner.view.articles.clear();
+                inner.view.scene = items.clone();
+                drop(inner);
+                crate::youtube_view::stop();
+                if let Err(err) = crate::float::show_scene(&items) {
+                    let message = err.to_string();
+                    let mut inner = self.inner.lock().expect("session");
+                    inner.view.mode = "confused".into();
+                    inner.view.text = message.clone();
+                    return message;
+                }
+                spoken.into()
+            }
+            Err(err) => {
+                let message = err.to_string();
+                let mut inner = self.inner.lock().expect("session");
+                inner.view.mode = "confused".into();
+                inner.view.text = message.clone();
+                message
+            }
+        }
+    }
+
+    fn change_integrations(&self, request: &str) -> String {
+        {
+            let mut inner = self.inner.lock().expect("session");
+            inner.settings_open = false;
+            inner.view.mode = "working".into();
+            inner.view.text = "Looking.".into();
+        }
+        if std::env::var_os("OLU_TEST_REPLY").is_none() {
+            self.speak_answer("I will look for that integration.");
+        }
+        let before = crate::settings::integrations();
+        let agent = crate::grok::change_settings(request);
+        let after = crate::settings::integrations();
+        let spoken = integration_change_reply(&before, &after, agent.as_ref().err().map(|err| err.to_string()));
+        {
+            let mut inner = self.inner.lock().expect("session");
+            inner.view.mode = "listening".into();
+            inner.view.text = spoken.clone();
+        }
+        self.speak_answer(&spoken);
+        spoken
+    }
+
+    fn change_setting(&self, line: &str) -> String {
+        let lower = line.to_ascii_lowercase();
+        let Some((from, to)) = split_change(&lower) else {
+            let list = settings_list();
+            self.inner.lock().expect("session").view.text = list.clone();
+            return list;
+        };
+        let result = if from.contains("mic") {
+            apply_mic_change(&to)
+        } else if from.contains("voice") {
+            apply_voice_change(&to)
+        } else {
+            Err(format!("I do not have a setting called {from}."))
+        };
+        let spoken = match result {
+            Ok(message) => message,
+            Err(message) => message,
+        };
+        {
+            let mut inner = self.inner.lock().expect("session");
+            inner.settings_open = false;
+            inner.view.mode = "listening".into();
+            inner.view.text = spoken.clone();
+        }
+        self.speak_answer(&spoken);
+        spoken
     }
 
     fn offer_mics(&self) -> String {
@@ -383,32 +907,37 @@ impl Session {
         }
         let history = {
             let mut inner = self.inner.lock().expect("session");
-            // Ordinary chat keeps the light idle bob. Deep thought uses thinking.
-            inner.view.mode = if grok::challenging(line) {
-                "thinking".into()
-            } else {
-                "idle".into()
-            };
-            inner.view.text.clear();
+            // The turn is finished. Thinking eyes stay up until speech starts.
+            inner.view.mode = "thinking".into();
             inner.view.reaction.clear();
+            inner.view.articles.clear();
+            inner.view.scene.clear();
             inner.history.clone()
         };
+        crate::youtube_view::stop();
+        crate::float::clear();
         match grok::reply(&history, line) {
             Ok(answer) => {
                 let answer = spoken_text(&answer);
+                if let Err(err) = self.place_reply(&answer) {
+                    let message = err.to_string();
+                    let mut inner = self.inner.lock().expect("session");
+                    inner.view.mode = "confused".into();
+                    inner.view.text = message.clone();
+                    return message;
+                }
                 {
                     let mut inner = self.inner.lock().expect("session");
                     inner.history.push(("Person".into(), line.to_string()));
                     inner.history.push((NAME.into(), answer.clone()));
-                    inner.view.mode = "idle".into();
-                    inner.view.text.clear();
+                    inner.view.mode = "thinking".into();
                     if let Some(reaction) = mood::mood_for_reply(&answer) {
                         inner.view.reaction = reaction.into();
                     }
                 }
                 self.speak_lines(&answer);
                 let mut inner = self.inner.lock().expect("session");
-                inner.view.mode = "idle".into();
+                inner.view.mode = "listening".into();
                 answer
             }
             Err(err) => {
@@ -420,40 +949,6 @@ impl Session {
                 }
                 self.note_failure(&message);
                 message
-            }
-        }
-    }
-
-    fn email(&self) -> String {
-        {
-            let mut inner = self.inner.lock().expect("session");
-            inner.view.mode = "working".into();
-        }
-        let cli = "/home/ruegen/.local/share/omamail/bin/omamail";
-        if !std::path::Path::new(cli).exists() {
-            let mut inner = self.inner.lock().expect("session");
-            inner.view.text = "Would you like to choose an email client?".into();
-            return inner.view.text.clone();
-        }
-        let out = std::process::Command::new(cli)
-            .args(["list", "--json"])
-            .output();
-        match out {
-            Ok(out) if out.status.success() => {
-                let text = String::from_utf8_lossy(&out.stdout);
-                {
-                    let mut inner = self.inner.lock().expect("session");
-                    inner.view.text = text.chars().take(280).collect();
-                }
-                let spoken = "Here is the mail.";
-                self.speak_answer(spoken);
-                self.inner.lock().expect("session").view.mode = "idle".into();
-                spoken.into()
-            }
-            _ => {
-                let mut inner = self.inner.lock().expect("session");
-                inner.view.text = "Would you like to choose an email client?".into();
-                inner.view.text.clone()
             }
         }
     }
@@ -484,6 +979,12 @@ pub fn spoken_lines(text: &str) -> Vec<String> {
                 lines.push(line);
             }
             current.clear();
+        } else if current.len() >= 72 && ch == ' ' {
+            let line = current.trim().to_string();
+            if !line.is_empty() {
+                lines.push(line);
+            }
+            current.clear();
         }
     }
     let tail = current.trim();
@@ -507,6 +1008,529 @@ fn spoken_text(text: &str) -> String {
         .filter(|line| !is_process_line(line))
         .collect::<Vec<_>>()
         .join(" ")
+}
+
+fn image_too_small(path: &str) -> bool {
+    if path.is_empty() {
+        return false;
+    }
+    let Ok(data) = std::fs::read(path) else {
+        return true;
+    };
+    let Some((width, height)) = jpeg_size(&data) else {
+        return data.len() < 12_000;
+    };
+    width < 240 || height < 160
+}
+
+fn jpeg_size(data: &[u8]) -> Option<(u32, u32)> {
+    if data.len() < 4 || data[0] != 0xFF || data[1] != 0xD8 {
+        return None;
+    }
+    let mut i = 2;
+    while i + 8 < data.len() {
+        if data[i] != 0xFF {
+            i += 1;
+            continue;
+        }
+        let marker = data[i + 1];
+        if matches!(marker, 0xC0 | 0xC1 | 0xC2) {
+            let height = u16::from_be_bytes([data[i + 5], data[i + 6]]) as u32;
+            let width = u16::from_be_bytes([data[i + 7], data[i + 8]]) as u32;
+            return Some((width, height));
+        }
+        if marker == 0xD8 || marker == 0xD9 {
+            i += 2;
+            continue;
+        }
+        let len = u16::from_be_bytes([data[i + 2], data[i + 3]]) as usize;
+        i += 2 + len;
+    }
+    None
+}
+
+fn scene_image(raw: &str, index: usize) -> String {
+    let text = raw.trim();
+    if !text.contains("<svg") {
+        return text.to_string();
+    }
+    let dir = crate::paths::runtime_dir().join("diagrams");
+    let _ = std::fs::create_dir_all(&dir);
+    let path = dir.join(format!("diagram-{index}.svg"));
+    if std::fs::write(&path, text).is_ok() {
+        path.to_string_lossy().to_string()
+    } else {
+        String::new()
+    }
+}
+
+fn item_is_image(item: &serde_json::Value) -> bool {
+    item["kind"].as_str() == Some("image")
+        || item["image"]
+            .as_str()
+            .map(|path| !path.is_empty())
+            .unwrap_or(false)
+}
+
+fn scene_rect(item: &serde_json::Value) -> (f32, f32, f32, f32) {
+    let image = item_is_image(item);
+    if let Some(col) = item["col"].as_f64() {
+        let row = item["row"].as_f64().unwrap_or(0.0) as f32;
+        let col_span = item["col_span"].as_f64().unwrap_or(if image {
+            crate::grid::IMAGE_PREF_COLS as f64
+        } else {
+            3.0
+        }) as f32;
+        let row_span = item["row_span"].as_f64().unwrap_or(if image {
+            crate::grid::IMAGE_PREF_ROWS as f64
+        } else {
+            1.0
+        }) as f32;
+        return crate::grid::cell_rect(col as f32, row, col_span, row_span);
+    }
+    let default_w = if image { 0.74 } else { 0.16 };
+    let default_h = if image { 0.56 } else { 0.10 };
+    (
+        item["x"].as_f64().unwrap_or(-1.0) as f32,
+        item["y"].as_f64().unwrap_or(-1.0) as f32,
+        item["width"].as_f64().unwrap_or(default_w) as f32,
+        item["height"].as_f64().unwrap_or(default_h) as f32,
+    )
+}
+
+fn sized_image_rect(item: &serde_json::Value) -> (f32, f32, f32, f32) {
+    let (x, y, width, height) = scene_rect(item);
+    if item_is_image(item) {
+        crate::grid::enlarge_image(x, y, width, height)
+    } else {
+        (x, y, width, height)
+    }
+}
+
+fn parse_scene(raw: &str) -> anyhow::Result<Vec<crate::browse::SceneItem>> {
+    let _ = std::fs::write(crate::paths::runtime_dir().join("scene.json"), raw);
+    let json = extract_json(raw)?;
+    let parsed: serde_json::Value = serde_json::from_str(&json)?;
+    let items = parsed["items"]
+        .as_array()
+        .ok_or_else(|| anyhow::anyhow!("Grok did not choose a display."))?;
+    if items.is_empty() {
+        anyhow::bail!("Grok chose an empty display.");
+    }
+    let mut scene = Vec::new();
+    for item in items {
+        let media = item_is_image(item)
+            || crate::browse::piece_is_media(
+                item["kind"].as_str().unwrap_or(""),
+                item["image"].as_str().unwrap_or(""),
+            );
+        // A lone picture fills the open desktop. A chart that also has labels
+        // must keep its grid place, or the enlarged chart covers the labels.
+        let written = !item["text"].as_str().unwrap_or("").trim().is_empty();
+        let (x, y, width, height) = if items.len() == 1 && (media || written) {
+            crate::browse::fill_media_rect(0)
+        } else {
+            sized_image_rect(item)
+        };
+        let (x, y, width, height) = fit_piece(x, y, width, height)?;
+        let kind = item["kind"].as_str().unwrap_or("text").to_string();
+        let text = item["text"].as_str().unwrap_or("").to_string();
+        let shape = item["shape"].as_str().unwrap_or("").to_string();
+        let image = scene_image(item["image"].as_str().unwrap_or(""), scene.len());
+        check_scene_item(x, y, width, height, &kind, &text, &image, &shape, &scene)?;
+        if item_is_image(item)
+            && !crate::browse::piece_is_chart_image(&kind, &image)
+            && item["text"].as_str().unwrap_or("").trim().is_empty()
+        {
+            check_image_size(width, height)?;
+        }
+        let z = if crate::browse::piece_is_chart_image(&kind, &image) {
+            1
+        } else if crate::browse::piece_is_text(&kind, &text, &image, &shape)
+            || crate::browse::piece_is_mark(&kind, &shape)
+        {
+            3
+        } else {
+            2
+        };
+        scene.push(crate::browse::SceneItem {
+            media: crate::browse::piece_is_media(&kind, &image),
+            kind,
+            text,
+            image,
+            shape,
+            motion: crate::browse::known_motion(item["motion"].as_str().unwrap_or("none")).to_string(),
+            image_side: item["image_side"].as_str().unwrap_or("left").to_string(),
+            x,
+            y,
+            width,
+            height,
+            z,
+        });
+    }
+    Ok(scene)
+}
+
+fn local_photos_requested() -> bool {
+    std::env::var_os("OLU_LOCAL_PHOTOS").is_some()
+        || crate::paths::runtime_dir().join("local-photos").exists()
+}
+
+/// Place the last photos on the grid without asking Grok. Each photo stays large, and the stack stays offset.
+fn local_photo_layout(photos: &[String]) -> String {
+    // Start at column 2 or later so a tall photo stays clear of Olu without being shortened.
+    let cols = [2.0, 4.0, 3.0, 2.0, 4.0];
+    let mut items = Vec::new();
+    for (index, photo) in photos.iter().enumerate() {
+        let col = cols[index % cols.len()];
+        items.push(format!(
+            "{{\"kind\":\"image\",\"image\":{},\"col\":{col},\"row\":0,\"col_span\":{},\"row_span\":{}}}",
+            serde_json::to_string(photo).unwrap_or_else(|_| "\"\"".into()),
+            crate::grid::IMAGE_MIN_COLS,
+            crate::grid::IMAGE_MIN_ROWS
+        ));
+    }
+    format!("{{\"items\":[{}]}}", items.join(","))
+}
+
+fn place_last_photos(photos: &[String]) -> anyhow::Result<Vec<crate::browse::SceneItem>> {
+    if local_photos_requested() {
+        return parse_photos(&local_photo_layout(photos), photos);
+    }
+    match crate::grok::choose_photo_layout(photos).and_then(|raw| parse_photos(&raw, photos)) {
+        Ok(items) => Ok(items),
+        Err(_) => parse_photos(&local_photo_layout(photos), photos),
+    }
+}
+
+fn parse_photos(raw: &str, photos: &[String]) -> anyhow::Result<Vec<crate::browse::SceneItem>> {
+    let _ = std::fs::write(crate::paths::runtime_dir().join("photos.json"), raw);
+    let json = extract_json(raw)?;
+    let parsed: serde_json::Value = serde_json::from_str(&json)?;
+    let items = parsed["items"]
+        .as_array()
+        .ok_or_else(|| anyhow::anyhow!("Grok did not place the photos."))?;
+    if items.is_empty() {
+        anyhow::bail!("Grok placed no photos.");
+    }
+    let mut scene = Vec::new();
+    let images: Vec<String> = items
+        .iter()
+        .enumerate()
+        .map(|(index, item)| {
+            item["image"]
+                .as_str()
+                .filter(|path| !path.is_empty())
+                .map(str::to_string)
+                .or_else(|| photos.get(index).cloned())
+                .unwrap_or_default()
+        })
+        .collect();
+    let placed = spread_photo_rects(&images);
+    for (index, image) in images.into_iter().enumerate() {
+        let (x, y, width, height) = placed[index];
+        let (x, y, width, height) = fit_piece(x, y, width, height)?;
+        check_visible(x, y, width, height)?;
+        check_photo_fill(width, height)?;
+        scene.push(crate::browse::SceneItem {
+            kind: "image".into(),
+            text: String::new(),
+            media: crate::browse::piece_is_media("image", &image),
+            image,
+            shape: String::new(),
+            motion: String::new(),
+            image_side: String::new(),
+            x,
+            y,
+            width,
+            height,
+            z: if index == 0 { 2 } else { 1 },
+        });
+    }
+    Ok(scene)
+}
+
+fn fit_piece(x: f32, y: f32, width: f32, height: f32) -> anyhow::Result<(f32, f32, f32, f32)> {
+    crate::browse::clamp_piece(x, y, width, height)
+        .ok_or_else(|| anyhow::anyhow!("A piece would be cut off or cover Olu."))
+}
+
+fn check_visible(x: f32, y: f32, width: f32, height: f32) -> anyhow::Result<()> {
+    if !crate::browse::piece_is_clear(x, y, width, height) {
+        anyhow::bail!("A piece would be cut off or cover Olu.");
+    }
+    Ok(())
+}
+
+fn photo_aspect(path: &str) -> f32 {
+    let Ok(data) = std::fs::read(path) else {
+        return 1.0;
+    };
+    let Some((width, height)) = jpeg_size(&data) else {
+        return 1.0;
+    };
+    if height == 0 {
+        1.0
+    } else {
+        width as f32 / height as f32
+    }
+}
+
+/// Give each photo its own shape, as tall as the open desktop, and spread the stack across that width.
+fn spread_photo_rects(photos: &[String]) -> Vec<(f32, f32, f32, f32)> {
+    let (cx, cy, cw, ch) = crate::browse::media_canvas();
+    let screen = crate::grid::current_screen();
+    let sw = screen.logical_w.max(1) as f32;
+    let sh = screen.logical_h.max(1) as f32;
+    let mut sizes = Vec::new();
+    for photo in photos {
+        let aspect = photo_aspect(photo).max(0.2);
+        let mut height = ch;
+        let mut width = height * aspect * sh / sw;
+        if width > cw {
+            width = cw;
+            height = (width * sw / (aspect * sh)).min(ch);
+        }
+        sizes.push((width, height));
+    }
+    let count = sizes.len();
+    sizes
+        .into_iter()
+        .enumerate()
+        .map(|(index, (width, height))| {
+            let x = if count <= 1 {
+                cx + (cw - width) * 0.5
+            } else {
+                cx + (cw - width) * (index as f32) / ((count - 1) as f32)
+            };
+            let y = cy + (ch - height) * 0.5;
+            (x, y, width, height)
+        })
+        .collect()
+}
+
+fn check_photo_fill(width: f32, height: f32) -> anyhow::Result<()> {
+    let (_, _, canvas_w, canvas_h) = crate::browse::media_canvas();
+    if height + 0.02 < canvas_h * 0.85 && width + 0.02 < canvas_w * 0.85 {
+        anyhow::bail!("A photo was too small for the open desktop.");
+    }
+    Ok(())
+}
+
+fn check_image_size(width: f32, height: f32) -> anyhow::Result<()> {
+    let (min_w, min_h) = crate::grid::image_min_size();
+    if width + 0.01 < min_w || height + 0.01 < min_h {
+        anyhow::bail!("A picture was too small for the play area.");
+    }
+    Ok(())
+}
+
+fn check_scene_item(
+    x: f32,
+    y: f32,
+    width: f32,
+    height: f32,
+    kind: &str,
+    text: &str,
+    image: &str,
+    shape: &str,
+    placed: &[crate::browse::SceneItem],
+) -> anyhow::Result<()> {
+    check_visible(x, y, width, height)?;
+    if x < crate::browse::PLAY_LEFT
+        || y < crate::browse::PLAY_TOP
+        || width < 0.02
+        || height < 0.02
+        || x + width > crate::browse::PLAY_RIGHT
+        || y + height > crate::browse::PLAY_BOTTOM
+    {
+        anyhow::bail!("Grok placed an item outside the play area.");
+    }
+        let chart = crate::browse::piece_is_chart_image(kind, image)
+            || crate::browse::piece_is_mark(kind, shape);
+    let text_piece = crate::browse::piece_is_text(kind, text, image, shape);
+    for other in placed {
+        let overlap_x = x < other.x + other.width && other.x < x + width;
+        let overlap_y = y < other.y + other.height && other.y < y + height;
+        let other_chart = crate::browse::piece_is_chart_image(&other.kind, &other.image)
+            || crate::browse::piece_is_mark(&other.kind, &other.shape);
+        if overlap_x && overlap_y {
+            // A chart, and the labels or marks that belong on it, may share space.
+            if chart || other_chart {
+                continue;
+            }
+            anyhow::bail!("Grok placed items too close together.");
+        }
+        let other_text =
+            crate::browse::piece_is_text(&other.kind, &other.text, &other.image, &other.shape);
+        if text_piece && other_text && text_gap_too_small(x, y, width, height, other) {
+            anyhow::bail!("Text needs more space to stay readable.");
+        }
+    }
+    Ok(())
+}
+
+fn text_gap_too_small(
+    x: f32,
+    y: f32,
+    width: f32,
+    height: f32,
+    other: &crate::browse::SceneItem,
+) -> bool {
+    let gap = 0.018;
+    let apart_x = x + width + gap <= other.x || other.x + other.width + gap <= x;
+    let apart_y = y + height + gap <= other.y || other.y + other.height + gap <= y;
+    !apart_x && !apart_y
+}
+
+fn article_height(width: f32) -> f32 {
+    (width * 0.48).clamp(0.20, 0.42)
+}
+
+fn check_place(x: f32, y: f32, width: f32, placed: &[crate::browse::Article]) -> anyhow::Result<()> {
+    if width < 0.18 {
+        anyhow::bail!("Grok placed an item outside the play area.");
+    }
+    check_visible(x, y, width, article_height(width))?;
+    if x < crate::browse::PLAY_LEFT
+        || y < crate::browse::PLAY_TOP
+        || x + width > crate::browse::PLAY_RIGHT
+        || y + article_height(width) > crate::browse::PLAY_BOTTOM
+    {
+        anyhow::bail!("Grok placed an item outside the play area.");
+    }
+    for other in placed {
+        let overlap_x = x < other.x + other.width && other.x < x + width;
+        let overlap_y = y < other.y + article_height(other.width) && other.y < y + article_height(width);
+        if overlap_x && overlap_y {
+            anyhow::bail!("Grok placed items too close together.");
+        }
+    }
+    Ok(())
+}
+
+fn extract_json(raw: &str) -> anyhow::Result<String> {
+    let start = raw.find('{').ok_or_else(|| anyhow::anyhow!("Grok did not return a layout."))?;
+    let end = raw.rfind('}').ok_or_else(|| anyhow::anyhow!("Grok did not return a layout."))?;
+    Ok(raw[start..=end].to_string())
+}
+
+fn settings_list() -> String {
+    let mic = current_mic_label();
+    let voice = current_voice_label();
+    let integrations = crate::settings::integration_names();
+    format!("Microphone: {mic}\nVoice: {voice}\nIntegrations: {integrations}")
+}
+
+fn integration_change_reply(
+    before: &[crate::settings::Integration],
+    after: &[crate::settings::Integration],
+    agent_error: Option<String>,
+) -> String {
+    let before_names: Vec<&str> = before.iter().map(|item| item.name.as_str()).collect();
+    let after_names: Vec<&str> = after.iter().map(|item| item.name.as_str()).collect();
+    let added: Vec<&str> = after_names
+        .iter()
+        .copied()
+        .filter(|name| !before_names.iter().any(|old| old.eq_ignore_ascii_case(name)))
+        .collect();
+    let removed: Vec<&str> = before_names
+        .iter()
+        .copied()
+        .filter(|name| !after_names.iter().any(|new| new.eq_ignore_ascii_case(name)))
+        .collect();
+    if !added.is_empty() {
+        return format!("Added {}.", added.join(", "));
+    }
+    if !removed.is_empty() {
+        return format!("Removed {}.", removed.join(", "));
+    }
+    if before != after {
+        return format!("Integrations are now {}.", crate::settings::integration_names());
+    }
+    if let Some(err) = agent_error {
+        return format!("I could not change integrations. {err}");
+    }
+    "I could not add that integration.".into()
+}
+
+fn current_mic_label() -> String {
+    let sources = crate::mic::capture_sources().unwrap_or_default();
+    let chosen = crate::mic::chosen_name();
+    sources
+        .iter()
+        .find(|source| chosen.as_deref() == Some(source.name.as_str()))
+        .or_else(|| sources.iter().find(|source| !source.name.contains("monitor")))
+        .map(|source| short_label(&source.label))
+        .unwrap_or_else(|| "none".into())
+}
+
+fn current_voice_label() -> String {
+    let chosen = std::fs::read_to_string(crate::paths::runtime_dir().join("voice-choice"))
+        .unwrap_or_else(|_| crate::name::VOICE.to_string());
+    voice_name(chosen.trim())
+}
+
+fn voice_name(id: &str) -> String {
+    match id {
+        "af_heart" | "heart" => "Heart".into(),
+        other => other.to_string(),
+    }
+}
+
+fn short_label(label: &str) -> String {
+    label
+        .replace("Analog Stereo", "Analog")
+        .split(" Controller ")
+        .last()
+        .unwrap_or(label)
+        .trim()
+        .to_string()
+}
+
+fn split_change(line: &str) -> Option<(String, String)> {
+    let cleaned = line
+        .trim()
+        .trim_start_matches("please ")
+        .trim_start_matches("change ");
+    let (from, to) = cleaned.split_once(" to ")?;
+    let from = from.trim().trim_start_matches("the ").trim_start_matches("my ");
+    let to = to.trim();
+    if from.is_empty() || to.is_empty() {
+        None
+    } else {
+        Some((from.to_string(), to.to_string()))
+    }
+}
+
+fn apply_mic_change(wanted: &str) -> Result<String, String> {
+    let sources = crate::mic::capture_sources().map_err(|err| err.to_string())?;
+    let found = sources.iter().find(|source| {
+        let label = source.label.to_ascii_lowercase();
+        let short = short_label(&source.label).to_ascii_lowercase();
+        label.contains(wanted) || short.contains(wanted) || wanted.contains(&short)
+    });
+    let Some(source) = found else {
+        return Err(format!("No microphone matches {wanted}."));
+    };
+    crate::mic::choose(&source.name).map_err(|err| err.to_string())?;
+    Ok(format!("Microphone is {}.", short_label(&source.label)))
+}
+
+fn apply_voice_change(wanted: &str) -> Result<String, String> {
+    let id = if wanted.contains("heart") {
+        "af_heart"
+    } else {
+        wanted
+    };
+    let pack = crate::paths::model_dir().join(format!("kokoro/voices/{id}.bin"));
+    if !pack.exists() {
+        return Err(format!("Voice {wanted} is not installed."));
+    }
+    std::fs::create_dir_all(crate::paths::runtime_dir()).map_err(|err| err.to_string())?;
+    std::fs::write(crate::paths::runtime_dir().join("voice-choice"), id)
+        .map_err(|err| err.to_string())?;
+    Ok(format!("Voice is {}.", voice_name(id)))
 }
 
 fn wants_mic_change(line: &str) -> bool {
@@ -591,7 +1615,7 @@ mod tests {
             waited < Duration::from_millis(150),
             "thinking stalled the view for {waited:?}"
         );
-        assert_eq!(view.mode, "idle");
+        assert_eq!(view.mode, "thinking");
         let reply = handle.join().expect("hear thread");
         assert_eq!(reply, "Yes, I can hear you. What do you need?");
         let shown = session.view().text;
@@ -627,19 +1651,176 @@ mod tests {
     }
 
     #[test]
-    fn mic_level_and_unplugged_state_are_visible() {
+    fn news_collection_does_not_refuse_and_shows_article_text() {
+        let _guard = ENV_LOCK.lock().unwrap_or_else(|err| err.into_inner());
+        unsafe {
+            std::env::set_var("OLU_SILENT", "1");
+        }
         let session = Session::new(crate::theme::Theme::load());
+        let reply = session.hear("Collect the news from news.com.au.");
+        let shown = session
+            .view()
+            .articles
+            .iter()
+            .map(|card| card.text.as_str())
+            .collect::<Vec<_>>()
+            .join("\n");
+        unsafe {
+            std::env::remove_var("OLU_SILENT");
+        }
+        assert!(
+            !crate::browse::looks_like_refusal(&reply),
+            "Olu refused the news request: {reply}"
+        );
+        assert!(
+            !crate::browse::looks_like_refusal(&shown),
+            "the reading area showed a refusal: {shown}"
+        );
+        assert!(
+            session.view().articles.len() >= 3 && shown.len() > 80,
+            "news collection returned no article text: {shown}"
+        );
+        let mut cells = std::collections::HashSet::new();
+        for article in session.view().articles {
+            assert!(article.y >= crate::browse::PLAY_TOP, "article was placed against the top");
+            assert!(article.x >= crate::browse::PLAY_LEFT && article.x + article.width <= crate::browse::PLAY_RIGHT);
+            assert!(cells.insert(format!("{:.2},{:.2}", article.x, article.y)), "two articles share a place");
+        }
+    }
+
+    #[test]
+    fn change_my_settings_lists_choices_and_accepts_a_change() {
+        let _guard = ENV_LOCK.lock().unwrap_or_else(|err| err.into_inner());
+        unsafe {
+            std::env::set_var("OLU_SILENT", "1");
+        }
+        let choice_path = crate::paths::runtime_dir().join("mic-choice");
+        let previous = std::fs::read_to_string(&choice_path).ok();
+        let session = Session::new(crate::theme::Theme::load());
+        let prompt = session.hear("change my settings");
+        assert_eq!(prompt, "Which setting?");
+        let list = session.view().text.clone();
+        assert!(list.contains("Microphone:"), "settings list missing microphone: {list}");
+        assert!(list.contains("Voice:"), "settings list missing voice: {list}");
+        assert!(
+            list.contains("Integrations:"),
+            "settings list missing integrations: {list}"
+        );
+        let mic = list
+            .lines()
+            .find(|line| line.starts_with("Microphone:"))
+            .unwrap()
+            .trim_start_matches("Microphone:")
+            .trim()
+            .to_string();
+        assert_ne!(mic, "none", "no microphone was available to change");
+        let changed = session.hear(&format!("change microphone to {mic}"));
+        let stored = std::fs::read_to_string(&choice_path).unwrap_or_default();
+        // A test must not leave the live microphone on Analog.
+        match &previous {
+            Some(previous) => {
+                let _ = std::fs::write(&choice_path, previous);
+            }
+            None => {
+                let _ = std::fs::remove_file(&choice_path);
+            }
+        }
+        unsafe {
+            std::env::remove_var("OLU_SILENT");
+        }
+        assert!(
+            changed.to_ascii_lowercase().contains("microphone"),
+            "setting change did not apply: {changed}"
+        );
+        assert!(!stored.trim().is_empty(), "microphone choice was not saved");
+        assert_eq!(
+            std::fs::read_to_string(&choice_path).ok(),
+            previous,
+            "settings test left the microphone choice changed"
+        );
+    }
+
+    #[test]
+    fn a_chart_label_may_sit_on_the_chart_and_text_keeps_a_gap() {
+        let chart = super::parse_scene(
+            r#"{"items":[
+                {"kind":"image","image":"<svg xmlns='http://www.w3.org/2000/svg' width='40' height='20'><rect width='40' height='20' fill='#d6b779'/></svg>","col":0,"row":0,"col_span":12,"row_span":6},
+                {"kind":"text","text":"March","col":4,"row":2,"col_span":2,"row_span":1},
+                {"kind":"shape","shape":"rect","motion":"pulse","col":6,"row":1,"col_span":1,"row_span":4}
+            ]}"#,
+        )
+        .expect("chart label may overlap the chart");
+        assert_eq!(chart.len(), 3);
+        assert_eq!(chart[2].motion, "pulse");
+        let spaced = super::parse_scene(
+            r#"{"items":[
+                {"kind":"text","text":"Monday","col":2,"row":0,"col_span":3,"row_span":1},
+                {"kind":"text","text":"Tuesday","col":2,"row":2,"col_span":3,"row_span":1}
+            ]}"#,
+        );
+        assert!(spaced.is_ok(), "spaced text should place: {spaced:?}");
+        let tight = super::parse_scene(
+            r#"{"items":[
+                {"kind":"text","text":"Monday","col":2,"row":0,"col_span":3,"row_span":1},
+                {"kind":"text","text":"Tuesday","col":2,"row":1,"col_span":3,"row_span":1}
+            ]}"#,
+        );
+        assert!(tight.is_err(), "touching text should be refused");
+    }
+
+    #[test]
+    fn local_photo_stack_stays_large_and_offset() {
+        let photos = vec![
+            "/tmp/a.jpg".into(),
+            "/tmp/b.jpg".into(),
+            "/tmp/c.jpg".into(),
+            "/tmp/d.jpg".into(),
+            "/tmp/e.jpg".into(),
+        ];
+        let scene = super::parse_photos(&super::local_photo_layout(&photos), &photos)
+            .expect("local photo stack");
+        assert_eq!(scene.len(), 5);
+        let (canvas_x, _, canvas_w, canvas_h) = crate::browse::media_canvas();
+        let mut places = std::collections::HashSet::new();
+        let mut left = f32::MAX;
+        let mut right = f32::MIN;
+        for item in &scene {
+            assert!(
+                item.height > canvas_h * 0.85 || item.width > canvas_w * 0.85,
+                "photo left too much empty desktop: {}x{}",
+                item.width,
+                item.height
+            );
+            assert!(crate::browse::piece_is_clear(item.x, item.y, item.width, item.height));
+            places.insert(format!("{:.3},{:.3}", item.x, item.y));
+            left = left.min(item.x);
+            right = right.max(item.x + item.width);
+        }
+        assert!(places.len() >= 3, "photo stack collapsed onto one place: {places:?}");
+        assert!(left <= canvas_x + 0.02, "stack did not start at the open left edge: {left}");
+        assert!(right >= canvas_x + canvas_w - 0.02, "stack did not reach the open right edge: {right}");
+    }
+
+    #[test]
+    fn mic_level_and_unplugged_state_are_visible() {
+        let meter = crate::paths::runtime_dir().join("mic-level");
+        let previous = std::fs::read_to_string(&meter).ok();
+        let session = Session::new(crate::theme::Theme::load());
+        // The live meter owns this file. Drive the same file the view reads.
+        std::fs::write(&meter, "0 0").unwrap();
         assert!(session.view().mic_missing);
-        session.set_mic_live(true);
-        session.set_mic_level(0.42);
+        std::fs::write(&meter, "1 0.42").unwrap();
         let live = session.view();
         assert!(live.mic_live);
         assert!(!live.mic_missing);
         assert!((live.mic_level - 0.42).abs() < 0.01);
-        session.set_mic_live(false);
+        std::fs::write(&meter, "0 0").unwrap();
         let gone = session.view();
         assert!(!gone.mic_live);
         assert!(gone.mic_missing);
         assert_eq!(gone.mic_level, 0.0);
+        if let Some(previous) = previous {
+            let _ = std::fs::write(&meter, previous);
+        }
     }
 }
