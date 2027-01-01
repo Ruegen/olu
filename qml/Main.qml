@@ -132,6 +132,15 @@ Window {
         return (beside.w * beside.h >= above.w * above.h) ? beside : above;
     }
 
+    function pieceIsMedia(item) {
+        if (!item)
+            return false;
+        if (item.media === true || !!(item.image))
+            return true;
+        const kind = String(item.kind || "").toLowerCase();
+        return ["image", "video", "diagram", "graph", "chart", "svg", "media", "picture", "photo", "illustration"].indexOf(kind) >= 0;
+    }
+
     component LiftShadow: MultiEffect {
         required property Item liftSource
         source: liftSource
@@ -515,7 +524,8 @@ Window {
             y: fitted.y
             width: fitted.w
             height: fitted.h
-            clip: !(modelData.image)
+            readonly property bool media: root.pieceIsMedia(modelData)
+            clip: !media
             z: modelData.z || 0
             opacity: root.articleMode ? 1 : 0
 
@@ -541,13 +551,14 @@ Window {
                 source: modelData.image ? ("file://" + modelData.image) : ""
             }
             LiftShadow {
-                visible: !!(modelData.image)
+                visible: media && !!(modelData.image)
                 liftSource: sceneImage
             }
             Canvas {
                 id: mark
                 anchors.fill: parent
                 visible: hasShape && !lineShape
+                opacity: media && !(modelData.image) ? 0 : 1
                 onPaint: {
                     const ctx = getContext("2d");
                     ctx.reset();
@@ -615,6 +626,10 @@ Window {
                     }
                 }
                 Component.onCompleted: requestPaint()
+            }
+            LiftShadow {
+                visible: media && hasShape && !lineShape && !(modelData.image)
+                liftSource: mark
             }
             Rectangle {
                 visible: lineShape
