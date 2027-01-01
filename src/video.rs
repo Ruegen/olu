@@ -1,31 +1,19 @@
 use anyhow::{Context, Result};
 use std::process::{Command, Stdio};
 
-const SAMPLE: &str = "https://interactive-examples.mdn.mozilla.net/media/cc0-videos/flower.mp4";
-
-/// Download a short public video into the runtime folder. No player window is opened.
-pub fn pull() -> Result<String> {
-    let dir = crate::paths::runtime_dir().join("video");
-    std::fs::create_dir_all(&dir).context("video folder")?;
-    let path = dir.join("clip.mp4");
-    let status = Command::new("curl")
-        .args([
-            "-fsSL",
-            "--max-time",
-            "30",
-            "-o",
-            path.to_str().context("video path")?,
-            SAMPLE,
-        ])
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-        .context("download video")?;
-    if !status.success() || !path.exists() || path.metadata().map(|m| m.len()).unwrap_or(0) < 1000 {
-        anyhow::bail!("The video could not be pulled.");
+/// Play a video the request actually named. Do not substitute a sample clip.
+pub fn named_video(request: &str) -> Result<String> {
+    for word in request.split_whitespace() {
+        let cleaned = word.trim_matches(|ch: char| "\"'.,".contains(ch));
+        if cleaned.starts_with("http://") || cleaned.starts_with("https://") {
+            return Ok(cleaned.to_string());
+        }
+        let path = std::path::Path::new(cleaned);
+        if path.is_file() {
+            return Ok(path.display().to_string());
+        }
     }
-    Ok(path.to_string_lossy().to_string())
+    anyhow::bail!("No video file or address was named.")
 }
 
 pub fn wants_youtube(request: &str) -> bool {
@@ -80,12 +68,6 @@ fn find_youtube_id(request: &str) -> Result<String> {
         });
         return id.ok_or_else(|| anyhow::anyhow!("The test YouTube video id is not valid."));
     }
-    if let Ok(raw) = crate::grok::choose_youtube(request) {
-        let _ = std::fs::write(crate::paths::runtime_dir().join("youtube.json"), &raw);
-        if let Some(id) = id_from_search_reply(&raw) {
-            return Ok(id);
-        }
-    }
     search_youtube_id(request)
 }
 
@@ -104,68 +86,23 @@ fn id_from_search_reply(raw: &str) -> Option<String> {
     parsed["url"].as_str().and_then(video_id_in)
 }
 
-/// Public web search for a YouTube watch link. The video file is not downloaded.
+/// Ask yt-dlp for one YouTube result. The video file is not downloaded.
 fn search_youtube_id(request: &str) -> Result<String> {
-    let query = format!("{} youtube video", request.trim());
-    for (name, url) in [
-        ("q", "https://lite.duckduckgo.com/lite/"),
-        ("query", "https://www.startpage.com/sp/search"),
-    ] {
-        if let Ok(html) = fetch_search(url, name, &query) {
-            let _ = std::fs::write(
-                crate::paths::runtime_dir().join("youtube-search.html"),
-                html.as_bytes(),
-            );
-            if let Some(id) = first_embeddable_id(&html) {
-                return Ok(id);
-            }
-        }
-    }
-    anyhow::bail!("No YouTube video was found.");
-}
-
-fn fetch_search(url: &str, param: &str, query: &str) -> Result<String> {
-    let out = Command::new("curl")
-        .args([
-            "-fsSL",
-            "--max-time",
-            "20",
-            "-A",
-            "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
-            "--get",
-            "--data-urlencode",
-            &format!("{param}={query}"),
-            url,
-        ])
+    let query = format!("ytsearch1:{}", request.trim());
+    let out = Command::new("yt-dlp")
+        .args(["--skip-download", "--no-warnings", "--print", "id", &query])
         .stdin(Stdio::null())
         .output()
-        .context("youtube search")?;
+        .context("search YouTube")?;
     if !out.status.success() {
-        anyhow::bail!("search failed");
+        anyhow::bail!("No YouTube video was found.");
     }
-    Ok(String::from_utf8_lossy(&out.stdout).into_owned())
-}
-
-fn first_embeddable_id(html: &str) -> Option<String> {
-    let mut seen = Vec::new();
-    let mut rest = html;
-    while let Some(id) = video_id_in(rest) {
-        if !seen.iter().any(|found| found == &id) {
-            seen.push(id.clone());
-            if confirm_embeddable(&id).is_ok() {
-                return Some(id);
-            }
-        }
-        if let Some(at) = rest.find(&id) {
-            rest = &rest[at + id.len()..];
-        } else {
-            break;
-        }
-        if seen.len() >= 6 {
-            break;
-        }
+    let id = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    if is_video_id(&id) {
+        Ok(id)
+    } else {
+        anyhow::bail!("No YouTube video was found.");
     }
-    None
 }
 
 fn confirm_embeddable(id: &str) -> Result<()> {
