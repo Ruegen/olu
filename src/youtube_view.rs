@@ -76,9 +76,21 @@ pub fn show(source: &str, muted: bool, fullscreen: bool) -> Result<()> {
         .stderr(Stdio::null())
         .spawn()
         .context("start video window")?;
+    let mut child = child;
     let pid = child.id();
-    let address = crate::float::wait_for_pid(pid, TITLE)?;
-    crate::float::dress(&address)?;
+    let address = match crate::float::wait_for_pid(pid, TITLE) {
+        Ok(address) => address,
+        Err(err) => {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(err);
+        }
+    };
+    if let Err(err) = crate::float::dress(&address) {
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err(err);
+    }
     let (sx, sy, sw, sh) = crate::float::video_picture_rect(fullscreen, picture.0, picture.1);
     crate::float::place(&address, sx, sy, sw, sh)?;
     let mut shadow = String::new();
@@ -140,6 +152,9 @@ pub fn stop() {
         let _ = player.child.kill();
         let _ = player.child.wait();
         let _ = std::fs::remove_file(&player.socket);
+        if !player._shadow.is_empty() {
+            crate::float::close_address(&player._shadow);
+        }
     }
 }
 

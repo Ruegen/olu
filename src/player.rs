@@ -234,21 +234,49 @@ fn spawn_silent_stream(
     Ok(())
 }
 
+pub fn playback_sink() -> String {
+    desktop_sink()
+}
+
 fn desktop_sink() -> String {
     let default = pactl(&["get-default-sink"]).unwrap_or_default();
     let default = default.trim().to_string();
-    // The RODE jack is a headphone monitor. Desk speakers are the HDMI display.
-    if default.contains("usb-RODE") {
+    // A headset jack is a poor desk speaker. If the default sink belongs to the
+    // same device as a capture source, use another sink that does not.
+    if sink_shares_capture_device(&default) {
         if let Ok(sinks) = pactl(&["list", "short", "sinks"]) {
-            if let Some(hdmi) = sinks.lines().find_map(|line| {
-                let name = line.split('\t').nth(1)?.trim();
-                name.contains("hdmi").then(|| name.to_string())
+            if let Some(other) = sinks.lines().find_map(|line| {
+                let name = line.split('\t').nth(1)?.trim().to_string();
+                if name != default && !sink_shares_capture_device(&name) {
+                    Some(name)
+                } else {
+                    None
+                }
             }) {
-                return hdmi;
+                return other;
             }
         }
     }
     default
+}
+
+fn sink_shares_capture_device(sink: &str) -> bool {
+    let Ok(sources) = crate::mic::capture_sources() else {
+        return false;
+    };
+    let sink_key = device_key(sink);
+    sources.iter().any(|source| device_key(&source.name) == sink_key && !sink_key.is_empty())
+}
+
+fn device_key(name: &str) -> String {
+    let trimmed = name
+        .trim_start_matches("alsa_output.")
+        .trim_start_matches("alsa_input.");
+    trimmed
+        .split('.')
+        .next()
+        .unwrap_or(trimmed)
+        .to_string()
 }
 
 fn pactl(args: &[&str]) -> Result<String> {

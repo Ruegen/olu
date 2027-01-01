@@ -109,7 +109,13 @@ fn wants_fullscreen(text: &str) -> bool {
 
 fn wants_photos(text: &str) -> bool {
     let lower = text.to_ascii_lowercase();
-    lower.contains("photo") || lower.contains("picture")
+    let asks = lower.contains("photo") || lower.contains("picture");
+    let mine = lower.contains("my ")
+        || lower.contains("last photo")
+        || lower.contains("last picture")
+        || lower.contains("recent photo")
+        || lower.contains("recent picture");
+    asks && mine
 }
 
 fn wants_written_piece(text: &str) -> bool {
@@ -184,6 +190,7 @@ mod tests {
         assert_eq!(parse("skip"), Intent::Skip);
         assert_eq!(parse("skip ahead"), Intent::Skip);
         assert_eq!(parse("show me my last photos"), Intent::Photos);
+        assert!(matches!(parse("draw a picture of a cat"), Intent::Scene(_)));
         assert_eq!(parse("next"), Intent::NextPhoto);
         assert_eq!(parse(" clear "), Intent::Clear);
         assert_eq!(parse("close"), Intent::Close);

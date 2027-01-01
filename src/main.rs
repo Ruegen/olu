@@ -122,14 +122,19 @@ fn main() -> Result<()> {
         Some("collect") => {
             let request = args.collect::<Vec<_>>().join(" ");
             let request = if request.trim().is_empty() {
-                "https://www.news.com.au/".to_string()
+                anyhow::bail!("name the site to collect");
             } else {
                 request
             };
             println!("{}", browse::collect(&request)?);
         }
         Some("self-test") => self_test()?,
-        Some("toggle") | None => desktop()?,
+        Some("toggle") | None => {
+            if close_running_desktop() {
+                return Ok(());
+            }
+            desktop()?
+        }
         Some(other) => anyhow::bail!("unknown command {other}"),
     }
     Ok(())
@@ -234,10 +239,48 @@ fn remove_old_browser_profiles() {
     }
 }
 
+fn close_running_desktop() -> bool {
+    let runtime = paths::runtime_dir();
+    let Ok(pid_text) = std::fs::read_to_string(runtime.join("desktop-pid")) else {
+        return false;
+    };
+    let Ok(pid) = pid_text.trim().parse::<i32>() else {
+        return false;
+    };
+    if pid <= 1 || !std::path::Path::new(&format!("/proc/{pid}")).exists() {
+        return false;
+    }
+    let previous = workspace::return_workspace().or_else(|| {
+        std::fs::read_to_string(runtime.join("return-workspace"))
+            .ok()
+            .and_then(|text| text.trim().parse().ok())
+    });
+    let _ = Command::new("hyprctl")
+        .args(["dispatch", "hl.dsp.window.close({ window = \"title:Olu\" })"])
+        .status();
+    let _ = Command::new("hyprctl")
+        .args(["dispatch", "hl.dsp.window.close({ window = \"title:olu-omi\" })"])
+        .status();
+    let _ = Command::new("kill").args(["-TERM", &pid.to_string()]).status();
+    if let Some(prev) = previous {
+        let _ = workspace::focus(prev);
+    }
+    true
+}
+
 fn desktop() -> Result<()> {
+    if let Ok(previous) = workspace::active_workspace() {
+        workspace::remember_return(previous);
+        let _ = std::fs::write(paths::runtime_dir().join("return-workspace"), previous.to_string());
+    }
+    if let Some(name) = workspace::focused_monitor_name() {
+        workspace::remember_monitor(&name);
+    }
     let talk = workspace::last_workspace()?;
     workspace::remember(talk);
     workspace::focus(talk)?;
+    let _ = std::fs::remove_file(paths::runtime_dir().join("quit"));
+    let _ = std::fs::write(paths::runtime_dir().join("desktop-pid"), std::process::id().to_string());
     remove_old_browser_profiles();
     grok::ensure_local();
     let speakers = player::SpeakerHold::start().ok();
@@ -255,6 +298,7 @@ fn desktop() -> Result<()> {
     std::fs::write(runtime.join("endpoint"), format!("http://127.0.0.1:{port}"))?;
     std::fs::write(runtime.join("desktop-live"), "1")?;
     hypr::start()?;
+    watch_theme();
     watch::bump_state();
     float::install_rules();
     let mut omi = float::start_omi()?;
@@ -269,7 +313,7 @@ fn desktop() -> Result<()> {
     let mic_session = session.clone();
     let mic_tx = hear_tx.clone();
     thread::spawn(move || listen(mic_session, mic_tx));
-    let _inhibit = Command::new("systemd-inhibit")
+    let mut inhibit = Command::new("systemd-inhibit")
         .args([
             "--what=idle",
             "--who=Olu",
@@ -281,7 +325,17 @@ fn desktop() -> Result<()> {
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
-        .spawn();
+        .spawn()
+        .ok();
+    let quit_flag = paths::runtime_dir().join("quit");
+    thread::spawn(move || {
+        while !quit_flag.exists() {
+            thread::park_timeout(Duration::from_millis(200));
+        }
+        let _ = Command::new("hyprctl")
+            .args(["dispatch", "hl.dsp.window.close({ window = \"title:Olu\" })"])
+            .status();
+    });
 
     let greet_tx = hear_tx;
     thread::spawn(move || {
@@ -303,9 +357,15 @@ fn desktop() -> Result<()> {
     let _ = omi.wait();
     crate::youtube_view::stop();
     crate::float::clear();
+    crate::float::clear_rules();
     let _ = std::fs::remove_file(paths::runtime_dir().join("desktop-live"));
+    let _ = std::fs::remove_file(paths::runtime_dir().join("desktop-pid"));
     let _ = meter.kill();
     let _ = meter.wait();
+    if let Some(inhibit) = inhibit.as_mut() {
+        let _ = inhibit.kill();
+        let _ = inhibit.wait();
+    }
     if let Some(hold) = speakers.as_ref() {
         hold.stop();
     }
@@ -582,6 +642,27 @@ fn normalize_heard(text: &str) -> String {
         .split_whitespace()
         .collect::<Vec<_>>()
         .join(" ")
+}
+
+fn watch_theme() {
+    thread::spawn(|| {
+        let path = paths::theme_colors();
+        let Some(dir) = path.parent().map(|dir| dir.to_path_buf()) else {
+            return;
+        };
+        loop {
+            let status = Command::new("inotifywait")
+                .args(["-q", "-e", "close_write,moved_to,create", dir.to_str().unwrap_or("")])
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status();
+            if status.is_err() {
+                break;
+            }
+            crate::watch::bump_state();
+        }
+    });
 }
 
 fn idle_watch(session: Shared) {
@@ -865,10 +946,16 @@ fn reexec_with_runtime() -> Result<()> {
     }
     paths.push("/opt/rocm/lib".into());
     if let Some(home) = std::env::var_os("HOME") {
-        let torch = std::path::PathBuf::from(home)
-            .join(".local/share/aloud/venv-gpu/lib/python3.12/site-packages");
-        paths.push(torch.join("_rocm_sdk_libraries/lib").display().to_string());
-        paths.push(torch.join("_rocm_sdk_core/lib").display().to_string());
+        let lib_root = std::path::PathBuf::from(home).join(".local/share/aloud/venv-gpu/lib");
+        if let Ok(entries) = std::fs::read_dir(&lib_root) {
+            for entry in entries.flatten() {
+                let site = entry.path().join("site-packages");
+                if site.is_dir() {
+                    paths.push(site.join("_rocm_sdk_libraries/lib").display().to_string());
+                    paths.push(site.join("_rocm_sdk_core/lib").display().to_string());
+                }
+            }
+        }
     }
     if let Ok(existing) = std::env::var("LD_LIBRARY_PATH") {
         paths.push(existing);
