@@ -168,7 +168,10 @@ pub fn choose_scene(request: &str) -> Result<String> {
          {place_rule}\
          - Shapes the screen can draw: circle, rect, line, cloud, drop, sun, moon. Use an image path when a picture should show.\n\
          - For a diagram, make your own SVG. Put the SVG markup in the image field, or a path to an SVG file. Theme colors are optional for an imported diagram. That is not a hard rule.\n\
-         - The desktop adds the drop shadow to media. Do not ask for a shadow or describe how to draw one.\n\
+         - Each item becomes its own floating Hyprland window over the Olu desktop. Place and resize with col, row, col_span, and row_span. The desktop maps that to the window at once.\n\
+         - Windows have no title bar and no border. The desktop adds the drop shadow. Do not ask for a shadow or describe how to draw one.\n\
+         - Fade in and fade out are automatic. Say next to carousel photos.\n\
+         - Olu stays fully visible unless the request asked for fullscreen.\n\
          - Finish the diagram in this reply. If a lookup takes too long, draw a short labeled example instead of stopping without JSON.\n\
          JSON shape: {{\"items\":[{{\"kind\":\"text\",\"text\":\"Monday 24\",\"shape\":\"\",\"image\":\"\",\"motion\":\"none\",\"col\":1,\"row\":1,\"col_span\":3,\"row_span\":1}}]}}\n\
          Request: {request}"
@@ -203,6 +206,7 @@ pub fn choose_photo_layout(photos: &[String]) -> Result<String> {
     let mut prompt = String::from(
         "Place these photos on Olu's grid. Read /run/user/1000/olu/grid.json once. Do not search the repo. Reply with JSON only.\n\
          Overlap is allowed. Fill the open desktop with each photo. Leave only the top marks, the Olu icon, and the drop shadow.\n\
+         Each photo is its own floating Hyprland window. Place and resize with col, row, col_span, and row_span. Next brings the next photo forward.\n\
          Do not leave a wide empty margin around the photos. Offset the photos a little so more than one photo stays visible.\n\
          Keep every photo fully on the screen. Do not cover or clip Olu. Leave columns 0-1 and rows 6-7 empty.\n\
          JSON shape: {\"items\":[{\"kind\":\"image\",\"image\":\"/path.jpg\",\"col\":1,\"row\":0,\"col_span\":10,\"row_span\":6}]}\n\

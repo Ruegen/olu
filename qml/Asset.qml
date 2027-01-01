@@ -1,0 +1,231 @@
+import QtQuick
+import QtQuick.Window
+import QtQuick.Effects
+import QtMultimedia
+
+Window {
+    id: root
+    visible: true
+    title: spec.title || "olu-asset"
+    color: "transparent"
+    flags: Qt.FramelessWindowHint | Qt.WindowDoesNotAcceptFocus
+    width: 640
+    height: 360
+
+    property var spec: ({})
+    property string specPath: ""
+    property real fade: 0
+    property string shownImage: ""
+    property bool leaving: false
+
+    readonly property int shadowShiftX: 10
+    readonly property int shadowShiftY: 6
+    readonly property real shadowBlur: 1.0
+    readonly property real shadowOpacity: 0.38
+    readonly property int shadowBlurMax: 48
+    readonly property string shadowTint: "#0b100f"
+    readonly property int padLeft: 32
+    readonly property int padTop: 32
+    readonly property int padRight: 68
+    readonly property int padBottom: 60
+    readonly property bool videoKind: spec.kind === "video"
+    readonly property bool plateKind: spec.kind === "shadow"
+    readonly property bool mediaKind: spec.media === true || !!(spec.image) || videoKind || plateKind
+
+    function readSpec() {
+        if (!specPath)
+            return
+        const xhr = new XMLHttpRequest()
+        xhr.onreadystatechange = function () {
+            if (xhr.readyState !== XMLHttpRequest.DONE || !xhr.responseText)
+                return
+            try {
+                root.applySpec(JSON.parse(xhr.responseText))
+            } catch (err) {
+            }
+        }
+        xhr.open("GET", "file://" + specPath + "?" + Date.now())
+        xhr.send()
+    }
+
+    function applySpec(next) {
+        const previous = root.shownImage
+        root.spec = next
+        if (next.width)
+            root.width = next.width
+        if (next.height)
+            root.height = next.height
+        if (next.title)
+            root.title = next.title
+        if (next.image && next.image !== previous && previous) {
+            root.shownImage = next.image
+            fadeOut.restart()
+        } else if (next.image) {
+            root.shownImage = next.image
+        }
+        if (next.fade === "out") {
+            root.leaving = true
+            fadeIn.stop()
+            fadeOutToGone.restart()
+        } else if (!root.leaving && root.fade < 0.99 && !fadeIn.running)
+            fadeIn.restart()
+        if (root.videoKind) {
+            clip.muted = next.muted === true
+            if (next.video_state === "playing")
+                clip.play()
+            else if (next.video_state === "paused")
+                clip.pause()
+            else if (next.video_state === "stopped")
+                clip.stop()
+            if (next.command === "skip")
+                clip.seek(clip.position + 10000)
+        }
+    }
+
+    Component.onCompleted: {
+        // The talk desktop writes the asset spec before this window opens.
+        const args = Qt.application.arguments
+        for (let i = 0; i < args.length; i++) {
+            const value = String(args[i])
+            if (value.endsWith(".json"))
+                root.specPath = value
+        }
+        root.readSpec()
+        fadeIn.start()
+    }
+
+    Timer {
+        interval: 40
+        running: true
+        repeat: true
+        onTriggered: root.readSpec()
+    }
+
+    NumberAnimation {
+        id: fadeIn
+        target: root
+        property: "fade"
+        from: 0
+        to: 1
+        duration: 420
+        easing.type: Easing.OutCubic
+    }
+
+    SequentialAnimation {
+        id: fadeOut
+        NumberAnimation { target: root; property: "fade"; to: 0.15; duration: 180 }
+        ScriptAction { script: picture.source = root.shownImage ? ("file://" + root.shownImage) : "" }
+        NumberAnimation { target: root; property: "fade"; to: 1; duration: 220 }
+    }
+
+    SequentialAnimation {
+        id: fadeOutToGone
+        NumberAnimation { target: root; property: "fade"; to: 0; duration: 360; easing.type: Easing.InCubic }
+        ScriptAction { script: Qt.quit() }
+    }
+
+    Item {
+        id: stage
+        anchors.fill: parent
+        opacity: root.fade
+
+        Rectangle {
+            id: plate
+            visible: root.plateKind
+            x: root.padLeft
+            y: root.padTop
+            width: Math.max(1, parent.width - root.padLeft - root.padRight)
+            height: Math.max(1, parent.height - root.padTop - root.padBottom)
+            color: "#01000000"
+        }
+
+        Image {
+            id: picture
+            visible: !!(root.spec.image) && !root.videoKind && !root.plateKind
+            x: root.padLeft
+            y: root.padTop
+            width: Math.max(1, parent.width - root.padLeft - root.padRight)
+            height: Math.max(1, parent.height - root.padTop - root.padBottom)
+            fillMode: Image.PreserveAspectFit
+            smooth: true
+            mipmap: true
+            asynchronous: false
+            source: root.shownImage ? ("file://" + root.shownImage) : (root.spec.image ? ("file://" + root.spec.image) : "")
+        }
+
+        Video {
+            id: clip
+            visible: root.videoKind
+            x: 0
+            y: 0
+            width: parent.width
+            height: parent.height
+            source: root.videoKind && root.spec.path ? ("file://" + root.spec.path) : ""
+            muted: root.spec.muted === true
+            fillMode: VideoOutput.PreserveAspectFit
+            loops: MediaPlayer.Infinite
+            onVisibleChanged: if (visible && root.spec.video_state === "playing") play()
+        }
+
+        Text {
+            visible: !!(root.spec.text) && !(root.spec.image) && !(root.spec.shape) && !root.videoKind && !root.plateKind
+            x: 8
+            y: 8
+            width: parent.width - 16
+            height: parent.height - 16
+            wrapMode: Text.WordWrap
+            color: root.spec.foreground || "#ddd6bf"
+            font.family: root.spec.font || "DejaVu Sans Mono"
+            font.pixelSize: Math.max(20, Math.min(Math.round(parent.height * 0.28), 36))
+            text: root.spec.text || ""
+        }
+
+        Canvas {
+            id: mark
+            visible: !!(root.spec.shape) && root.spec.shape !== "line" && !(root.spec.image)
+            anchors.fill: parent
+            onPaint: {
+                const ctx = getContext("2d")
+                ctx.reset()
+                ctx.clearRect(0, 0, width, height)
+                ctx.fillStyle = root.spec.accent || "#d6b779"
+                ctx.strokeStyle = root.spec.accent || "#d6b779"
+                ctx.lineWidth = 3
+                const shape = root.spec.shape
+                const r = Math.min(width, height) * 0.28
+                const cx = width / 2
+                const cy = height / 2
+                if (shape === "circle" || shape === "sun" || shape === "moon") {
+                    ctx.beginPath()
+                    ctx.arc(cx, cy, r, 0, Math.PI * 2)
+                    ctx.fill()
+                } else {
+                    ctx.strokeRect(root.padLeft, root.padTop, width - root.padLeft - root.padRight, height - root.padTop - root.padBottom)
+                }
+            }
+            onVisibleChanged: if (visible) requestPaint()
+        }
+
+        Rectangle {
+            visible: root.spec.shape === "line"
+            anchors.verticalCenter: parent.verticalCenter
+            width: parent.width
+            height: 2
+            color: root.spec.accent || "#d6b779"
+        }
+
+        MultiEffect {
+            visible: root.mediaKind && !root.videoKind
+            source: root.plateKind ? plate : (root.spec.image ? picture : mark)
+            anchors.fill: parent
+            shadowEnabled: true
+            shadowBlur: root.shadowBlur
+            shadowOpacity: root.shadowOpacity
+            shadowHorizontalOffset: root.shadowShiftX
+            shadowVerticalOffset: root.shadowShiftY
+            shadowColor: root.shadowTint
+            blurMax: root.shadowBlurMax
+            autoPaddingEnabled: false
+        }
+    }
+}
