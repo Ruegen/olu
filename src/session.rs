@@ -993,9 +993,28 @@ fn parse_scene(raw: &str) -> anyhow::Result<Vec<crate::browse::SceneItem>> {
     if items.is_empty() {
         anyhow::bail!("Grok chose an empty display.");
     }
+    let media_count = items
+        .iter()
+        .filter(|item| {
+            item_is_image(item)
+                || crate::browse::piece_is_media(
+                    item["kind"].as_str().unwrap_or(""),
+                    item["image"].as_str().unwrap_or(""),
+                )
+        })
+        .count();
     let mut scene = Vec::new();
     for item in items {
-        let (x, y, width, height) = sized_image_rect(item);
+        let media = item_is_image(item)
+            || crate::browse::piece_is_media(
+                item["kind"].as_str().unwrap_or(""),
+                item["image"].as_str().unwrap_or(""),
+            );
+        let (x, y, width, height) = if media && media_count == 1 {
+            crate::browse::fill_media_rect(0)
+        } else {
+            sized_image_rect(item)
+        };
         let (x, y, width, height) = fit_piece(x, y, width, height)?;
         check_scene_item(x, y, width, height, &scene)?;
         if item_is_image(item) {
@@ -1064,7 +1083,7 @@ fn parse_photos(raw: &str, photos: &[String]) -> anyhow::Result<Vec<crate::brows
     }
     let mut scene = Vec::new();
     for (index, item) in items.iter().enumerate() {
-        let (x, y, width, height) = sized_image_rect(item);
+        let (x, y, width, height) = crate::browse::fill_media_rect(index);
         let (x, y, width, height) = fit_piece(x, y, width, height)?;
         check_visible(x, y, width, height)?;
         check_image_size(width, height)?;
@@ -1470,11 +1489,11 @@ mod tests {
         let scene = super::parse_photos(&super::local_photo_layout(&photos), &photos)
             .expect("local photo stack");
         assert_eq!(scene.len(), 5);
-        let (min_w, min_h) = crate::grid::image_min_size();
+        let (_, _, canvas_w, canvas_h) = crate::browse::media_canvas();
         let mut places = std::collections::HashSet::new();
         for item in &scene {
-            assert!(item.width + 0.01 >= min_w, "photo was too narrow: {}", item.width);
-            assert!(item.height + 0.01 >= min_h, "photo was too short: {}", item.height);
+            assert!(item.width > canvas_w * 0.85, "photo left too much empty desktop: {}", item.width);
+            assert!(item.height > canvas_h * 0.85, "photo was too short for the open desktop: {}", item.height);
             assert!(crate::browse::piece_is_clear(item.x, item.y, item.width, item.height));
             places.insert(format!("{:.3},{:.3}", item.x, item.y));
         }

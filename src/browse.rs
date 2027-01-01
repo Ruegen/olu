@@ -151,6 +151,45 @@ pub fn clamp_piece(x: f32, y: f32, width: f32, height: f32) -> Option<(f32, f32,
     Some((x, y, width, height))
 }
 
+/// Open desktop a photo, diagram, or other media piece may fill.
+/// Leaves the top marks, the Olu icon, and the drop shadow clear.
+pub fn media_canvas() -> (f32, f32, f32, f32) {
+    let right = play_right();
+    let bottom = play_bottom();
+    let (_, olu_y, _, _) = olu_keepout();
+    let (olu_x, _, olu_w, _) = olu_keepout();
+    let above = (
+        PLAY_LEFT,
+        PLAY_TOP,
+        (right - PLAY_LEFT).max(0.08),
+        (olu_y - PLAY_TOP).max(0.08),
+    );
+    let beside_x = (olu_x + olu_w).max(PLAY_LEFT);
+    let beside = (
+        beside_x,
+        PLAY_TOP,
+        (right - beside_x).max(0.08),
+        (bottom - PLAY_TOP).max(0.08),
+    );
+    if beside.2 * beside.3 >= above.2 * above.3 {
+        beside
+    } else {
+        above
+    }
+}
+
+/// Grow one media piece to the open desktop. Later pieces in a stack shift a little so more than one stays visible.
+pub fn fill_media_rect(index: usize) -> (f32, f32, f32, f32) {
+    let (cx, cy, cw, ch) = media_canvas();
+    let step = 0.018;
+    let shift = (index % 5) as f32;
+    let x = cx + shift * step;
+    let y = cy + (shift % 2.0) * step * 0.5;
+    let width = (cw - shift * step - 0.008).max(0.20);
+    let height = (ch - (shift % 2.0) * step * 0.5 - 0.008).max(0.20);
+    clamp_piece(x, y, width, height).unwrap_or((cx, cy, cw, ch))
+}
+
 pub fn piece_is_clear(x: f32, y: f32, width: f32, height: f32) -> bool {
     clamp_piece(x, y, width, height)
         .map(|(cx, cy, cw, ch)| {
@@ -524,6 +563,12 @@ mod tests {
         let large = super::clamp_piece(0.10, 0.16, 0.70, 0.52).expect("large picture");
         assert!(super::piece_is_clear(large.0, large.1, large.2, large.3));
         assert!(large.2 > 0.60 && large.3 > 0.45, "large picture was shrunk: {large:?}");
+        let filled = super::fill_media_rect(0);
+        assert!(super::piece_is_clear(filled.0, filled.1, filled.2, filled.3));
+        assert!(filled.2 > 0.68 && filled.3 > 0.58, "filled media still left a wide margin: {filled:?}");
+        let shifted = super::fill_media_rect(1);
+        assert!(super::piece_is_clear(shifted.0, shifted.1, shifted.2, shifted.3));
+        assert!((shifted.0 - filled.0).abs() > 0.01 || (shifted.1 - filled.1).abs() > 0.01);
         assert!(super::piece_is_clear(0.18, 0.16, 0.72, 0.54));
         assert!(!super::piece_is_clear(0.04, 0.62, 0.40, 0.28));
 
