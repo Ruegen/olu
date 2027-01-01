@@ -315,12 +315,14 @@ fn desktop() -> Result<()> {
     let _ = std::fs::remove_file(paths::runtime_dir().join("speakers-ready"));
     // HDMI has to be awake before Omi is shown. SpeakerHold waits for that sink event.
     let speakers = player::SpeakerHold::start().ok();
-    let mut meter = Command::new(std::env::current_exe()?)
+    let mut meter_command = Command::new(std::env::current_exe()?);
+    meter_command
         .arg("meter")
         .stdin(Stdio::null())
         .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()?;
+        .stderr(Stdio::null());
+    std::os::unix::process::CommandExt::process_group(&mut meter_command, 0);
+    let mut meter = meter_command.spawn()?;
     let session: Shared = Arc::new(Session::new(theme::Theme::load()));
     let started = (|| -> Result<(TcpListener, u16)> {
         let listener = TcpListener::bind("127.0.0.1:0")?;
@@ -353,7 +355,7 @@ fn desktop() -> Result<()> {
     let mut omi = match float::start_omi() {
         Ok(omi) => omi,
         Err(err) => {
-            let _ = meter.kill();
+            stop_meter(&mut meter);
             let _ = meter.wait();
             if let Some(hold) = speakers.as_ref() {
                 hold.stop();
@@ -388,23 +390,14 @@ fn desktop() -> Result<()> {
         .ok();
     let quit_flag = paths::runtime_dir().join("quit");
     thread::spawn(move || {
-        let dir = quit_flag.parent().map(|dir| dir.to_path_buf());
+        let Some(dir) = quit_flag.parent().map(|dir| dir.to_path_buf()) else {
+            return;
+        };
+        let Ok(watch) = watch::DirWatch::open(&dir) else {
+            return;
+        };
         while !quit_flag.exists() {
-            let Some(dir) = dir.as_ref() else {
-                break;
-            };
-            let status = Command::new("inotifywait")
-                .args([
-                    "-q",
-                    "-e",
-                    "create,close_write,moved_to",
-                    dir.to_str().unwrap_or(""),
-                ])
-                .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .status();
-            if status.is_err() {
+            if watch.wait_names().is_err() {
                 break;
             }
         }
@@ -447,8 +440,7 @@ fn desktop() -> Result<()> {
     crate::float::clear_rules();
     let _ = std::fs::remove_file(paths::runtime_dir().join("desktop-live"));
     let _ = std::fs::remove_file(paths::runtime_dir().join("desktop-pid"));
-    let _ = meter.kill();
-    let _ = meter.wait();
+    stop_meter(&mut meter);
     if let Some(inhibit) = inhibit.as_mut() {
         let _ = inhibit.kill();
         let _ = inhibit.wait();
@@ -776,22 +768,16 @@ fn watch_mic() {
     thread::spawn(|| {
         let dir = paths::runtime_dir();
         let _ = std::fs::create_dir_all(&dir);
+        let Ok(watch) = watch::DirWatch::open(&dir) else {
+            return;
+        };
         loop {
-            let status = Command::new("inotifywait")
-                .args([
-                    "-q",
-                    "-e",
-                    "close_write,moved_to",
-                    dir.join("mic-level").to_str().unwrap_or(""),
-                ])
-                .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .status();
-            if status.is_err() {
+            let Ok(names) = watch.wait_names() else {
                 break;
+            };
+            if names.iter().any(|name| name == "mic-level") {
+                crate::watch::bump_mic();
             }
-            crate::watch::bump_mic();
         }
     });
 }
@@ -817,6 +803,18 @@ fn watch_theme() {
     });
 }
 
+fn stop_meter(meter: &mut std::process::Child) {
+    let pid = meter.id() as i32;
+    if pid > 1 {
+        unsafe { kill(-pid, 15) };
+    }
+    let _ = meter.wait();
+}
+
+unsafe extern "C" {
+    fn kill(pid: i32, sig: i32) -> i32;
+}
+
 fn stop_partial(
     meter: &mut std::process::Child,
     speakers: Option<&player::SpeakerHold>,
@@ -832,8 +830,7 @@ fn stop_partial(
     crate::float::clear_rules();
     let _ = std::fs::remove_file(paths::runtime_dir().join("desktop-live"));
     let _ = std::fs::remove_file(paths::runtime_dir().join("desktop-pid"));
-    let _ = meter.kill();
-    let _ = meter.wait();
+    stop_meter(meter);
     if let Some(inhibit) = inhibit {
         let _ = inhibit.kill();
         let _ = inhibit.wait();
