@@ -151,11 +151,15 @@ impl Session {
         let mut inner = self.inner.lock().expect("session");
         inner.view.mic_live = live;
         inner.view.mic_missing = !live;
+        drop(inner);
+        crate::watch::bump_state();
     }
 
     pub fn set_mode(&self, mode: &str) {
         let mut inner = self.inner.lock().expect("session");
         inner.view.mode = mode.to_string();
+        drop(inner);
+        crate::watch::bump_state();
     }
 
     pub fn set_mic_level(&self, level: f32) {
@@ -172,8 +176,13 @@ impl Session {
             return 0;
         }
         let silent_for = silent_for + 1;
+        let started = silent_for >= quiet && !inner.view.bouncing;
         if silent_for >= quiet {
             inner.view.bouncing = true;
+        }
+        drop(inner);
+        if started {
+            crate::watch::bump_state();
         }
         silent_for
     }
@@ -182,6 +191,8 @@ impl Session {
         let mut inner = self.inner.lock().expect("session");
         inner.view.password = false;
         inner.view.mode = "idle".into();
+        drop(inner);
+        crate::watch::bump_state();
     }
 
     pub fn greet(&self) {
@@ -211,6 +222,7 @@ impl Session {
             // Keep the greeting on screen until the next line arrives.
             inner.view.mode = "listening".into();
         }
+        crate::watch::bump_state();
     }
 
     fn speak_lines(&self, answer: &str) {
@@ -285,9 +297,16 @@ impl Session {
                 inner.view.text = "Voice is down.\nCheck the speakers, then say try again.".into();
             }
         }
+        crate::watch::bump_state();
     }
 
     pub fn hear(&self, text: &str) -> String {
+        let reply = self.hear_now(text);
+        crate::watch::bump_state();
+        reply
+    }
+
+    fn hear_now(&self, text: &str) -> String {
         match intent::parse(text) {
             Intent::Stop => {
                 self.player.cut();

@@ -23,35 +23,69 @@ Window {
         reaction_seq: 0
     })
     property int seenReaction: 0
+    property int placeSeq: 0
+    property string endpoint: ""
 
-    function readPlace() {
+    function readEndpoint() {
         const xhr = new XMLHttpRequest()
         xhr.onreadystatechange = function () {
-            if (xhr.readyState !== XMLHttpRequest.DONE || !xhr.responseText)
+            if (xhr.readyState !== XMLHttpRequest.DONE)
                 return
-            try {
-                const next = JSON.parse(xhr.responseText)
-                root.place = next
-                if (next.w)
-                    root.width = next.w
-                if (next.h)
-                    root.height = next.h
-                root.visible = next.visible !== false
-                if (next.reaction && next.reaction_seq && next.reaction_seq !== root.seenReaction) {
-                    root.seenReaction = next.reaction_seq
-                    omi.react(next.reaction)
-                }
-            } catch (err) {
+            if (xhr.responseText) {
+                root.endpoint = xhr.responseText.trim()
+                root.readPlace()
+            } else {
+                placeRetry.restart()
             }
         }
-        xhr.open("GET", "file:///run/user/1000/olu/omi-place.json?" + Date.now())
+        xhr.open("GET", "file:///run/user/1000/olu/endpoint")
         xhr.send()
     }
 
+    function applyPlace(next) {
+        root.place = next
+        if (next.w)
+            root.width = next.w
+        if (next.h)
+            root.height = next.h
+        root.visible = next.visible !== false
+        if (next.reaction && next.reaction_seq && next.reaction_seq !== root.seenReaction) {
+            root.seenReaction = next.reaction_seq
+            omi.react(next.reaction)
+        }
+        if (next.seq)
+            root.placeSeq = next.seq
+    }
+
+    function readPlace() {
+        if (!root.endpoint) {
+            root.readEndpoint()
+            return
+        }
+        const xhr = new XMLHttpRequest()
+        xhr.onreadystatechange = function () {
+            if (xhr.readyState !== XMLHttpRequest.DONE)
+                return
+            if (xhr.status !== 200) {
+                placeRetry.restart()
+                return
+            }
+            try {
+                root.applyPlace(JSON.parse(xhr.responseText))
+            } catch (err) {
+            }
+            root.readPlace()
+        }
+        xhr.open("GET", root.endpoint + "/omi-place?after=" + root.placeSeq)
+        xhr.send()
+    }
+
+    Component.onCompleted: root.readEndpoint()
+
     Timer {
-        interval: 16
-        running: true
-        repeat: true
+        id: placeRetry
+        interval: 400
+        repeat: false
         onTriggered: root.readPlace()
     }
 
