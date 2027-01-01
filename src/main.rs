@@ -319,6 +319,12 @@ fn listen_once(
     let mut asr = tinyasr::Session::new(&recognizer.models, &["en"], Default::default());
     let mut was_speaking = false;
     let mut checked_sources = Instant::now();
+    let mut turn = String::new();
+    let mut last_voice = Instant::now();
+    let mut heard_voice = false;
+    // A short pause inside a sentence is not the end of the turn.
+    const END_SILENCE: Duration = Duration::from_millis(1200);
+    session.set_mode("listening");
     loop {
         if checked_sources.elapsed() >= Duration::from_millis(500) {
             let sources = mic::capture_sources().unwrap_or_default();
@@ -341,30 +347,58 @@ fn listen_once(
             }
             asr = tinyasr::Session::new(&recognizer.models, &["en"], Default::default());
             was_speaking = false;
+            turn.clear();
+            heard_voice = false;
+            session.set_mode("listening");
             continue;
         }
+        if mic::chunk_level(&chunk) > 0.08 {
+            last_voice = Instant::now();
+            heard_voice = true;
+            session.set_mode("listening");
+        }
         for event in asr.push(&chunk) {
-            if let tinyasr::Event::Commit(words) = event {
-                let text = words
-                    .into_iter()
-                    .map(|word| word.text)
-                    .collect::<Vec<_>>()
-                    .join(" ");
-                if text.trim().is_empty() {
-                    continue;
+            match event {
+                tinyasr::Event::Commit(words) => {
+                    let text = words
+                        .into_iter()
+                        .map(|word| word.text)
+                        .collect::<Vec<_>>()
+                        .join(" ");
+                    if !text.trim().is_empty() {
+                        if !turn.is_empty() {
+                            turn.push(' ');
+                        }
+                        turn.push_str(text.trim());
+                        last_voice = Instant::now();
+                        heard_voice = true;
+                    }
                 }
-                if heard_own_voice(text.trim()) {
-                    continue;
+                tinyasr::Event::Partial { open, tail } => {
+                    if !open.is_empty() || !tail.is_empty() {
+                        last_voice = Instant::now();
+                        heard_voice = true;
+                    }
                 }
-                let _ = std::fs::write(paths::runtime_dir().join("heard"), text.trim());
-                if session.password_open() {
-                    continue;
-                }
-                let _ = hear_tx.send(HearJob::Text {
-                    text: text.trim().to_string(),
-                    reply: None,
-                });
+                _ => {}
             }
+        }
+        // Wait until the speaker has actually stopped, then take the whole turn.
+        if heard_voice && !turn.trim().is_empty() && last_voice.elapsed() >= END_SILENCE {
+            let text = turn.trim().to_string();
+            turn.clear();
+            heard_voice = false;
+            asr = tinyasr::Session::new(&recognizer.models, &["en"], Default::default());
+            if heard_own_voice(&text) || session.password_open() {
+                continue;
+            }
+            let _ = std::fs::write(paths::runtime_dir().join("heard"), &text);
+            // Thinking eyes are the visible sign that the turn was accepted.
+            session.set_mode("thinking");
+            let _ = hear_tx.send(HearJob::Text {
+                text,
+                reply: None,
+            });
         }
     }
 }

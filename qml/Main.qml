@@ -82,7 +82,10 @@ Window {
             root.systemFont = root.state.font || root.systemFont;
             root.fieldColor = root.state.background || "#131918";
             root.lineText = root.state.text || "";
-            root.talkMode = root.state.mode || "idle";
+            root.talkMode = root.state.mode || "listening";
+            // The kit has no speaking face. Speech uses the calm idle face so
+            // thinking eyes dropping is the visible start of the reply.
+            omi.mode = root.talkMode === "speaking" ? "idle" : root.talkMode;
             root.bouncing = root.state.bouncing === true;
             if (!root.micFromFile) {
                 root.micLive = root.state.mic_live === true;
@@ -143,7 +146,7 @@ Window {
         x: root.bouncing ? bounce.x : (root.width - width) / 2 + (root.lineText ? -220 : 0)
         y: root.bouncing ? bounce.y : (root.height - height) / 2
         color: root.accentColor
-        mode: root.talkMode
+        mode: root.talkMode === "speaking" ? "idle" : root.talkMode
         Behavior on anchors.horizontalCenterOffset {
             NumberAnimation { duration: 180; easing.type: Easing.OutCubic }
         }
@@ -154,17 +157,23 @@ Window {
     onLineTextChanged: root.beginLineFade()
 
     function beginLineFade() {
-        root.pendingLine = root.lineText;
-        if (root.pendingLine === root.shownLine && replyText.opacity > 0.95)
+        // Fade in, stay fully visible, and fade out only when the next line arrives.
+        if (root.lineText === root.shownLine && !fadeOut.running)
             return;
+        if (fadeOut.running && root.pendingLine === root.lineText)
+            return;
+        root.pendingLine = root.lineText;
         fadeIn.stop();
-        if (root.shownLine.length > 0 && replyText.opacity > 0.02) {
+        fadeOut.stop();
+        if (root.shownLine.length > 0 && replyText.opacity > 0.05) {
             fadeOut.restart();
-        } else {
+        } else if (root.pendingLine.length > 0) {
             root.shownLine = root.pendingLine;
             replyText.opacity = 0;
-            if (root.shownLine.length > 0)
-                fadeIn.restart();
+            fadeIn.restart();
+        } else {
+            root.shownLine = "";
+            replyText.opacity = 0;
         }
     }
 
@@ -173,8 +182,8 @@ Window {
         target: replyText
         property: "opacity"
         to: 0
-        duration: 700
-        easing.type: Easing.InCubic
+        duration: 450
+        easing.type: Easing.InOutQuad
         onFinished: {
             root.shownLine = root.pendingLine;
             replyText.opacity = 0;
@@ -187,9 +196,10 @@ Window {
         id: fadeIn
         target: replyText
         property: "opacity"
+        from: 0
         to: 1
-        duration: 800
-        easing.type: Easing.OutCubic
+        duration: 550
+        easing.type: Easing.InOutQuad
     }
 
     Text {
