@@ -43,7 +43,7 @@ Window {
                 root.place = Object.assign({}, root.place, { visible: true })
                 root.opacity = 1
                 root.pop = 1
-                root.popIn.start()
+                popIn.start()
             } else {
                 readyRetry.restart()
             }
@@ -69,14 +69,23 @@ Window {
     }
 
     function applyPlace(next) {
+        // Store the sequence before anything that can fail. The next request
+        // waits for a newer place only after this sequence is kept.
+        if (next.seq)
+            root.placeSeq = next.seq
+        const wasVisible = root.place.visible !== false && root.visible
         root.place = next
         if (next.visible !== false) {
             root.visible = true
             root.opacity = 1
-            root.pop = 1
-            root.popIn.start()
-        } else {
-            root.popOut.start()
+            if (!wasVisible) {
+                root.pop = 0
+                popIn.start()
+            } else {
+                root.pop = 1
+            }
+        } else if (wasVisible) {
+            popOut.start()
         }
         if (next.w)
             root.width = next.w + (next.bouncing ? 36 : 0)
@@ -86,8 +95,6 @@ Window {
             root.seenReaction = next.reaction_seq
             omi.react(next.reaction)
         }
-        if (next.seq)
-            root.placeSeq = next.seq
         if (next.bouncing && !root.bounce.running) {
             root.bounceX = next.x || 40
             root.bounceY = next.y || 40
