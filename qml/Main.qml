@@ -45,6 +45,7 @@ Window {
     property bool replyShown: false
     property real replyOpacity: 0
     property string pendingLine: ""
+    property string leavingLine: ""
     property string micFile: "file:///run/user/1000/olu/mic-level"
 
     function readEndpoint() {
@@ -157,21 +158,32 @@ Window {
     onLineTextChanged: root.beginLineFade()
 
     function beginLineFade() {
-        // Fade in, stay fully visible, and fade out only when the next line arrives.
-        if (root.lineText === root.shownLine && !fadeOut.running)
+        // Stay fully visible. When the next line arrives, the old line fades out
+        // while the new line fades in.
+        if (root.lineText === root.shownLine && !fadeOut.running && !fadeIn.running)
             return;
-        if (fadeOut.running && root.pendingLine === root.lineText)
+        if ((fadeOut.running || fadeIn.running) && root.pendingLine === root.lineText)
             return;
         root.pendingLine = root.lineText;
         fadeIn.stop();
         fadeOut.stop();
         if (root.shownLine.length > 0 && replyText.opacity > 0.05) {
+            root.leavingLine = root.shownLine;
+            leavingText.opacity = replyText.opacity;
+            root.shownLine = root.pendingLine;
+            replyText.opacity = 0;
             fadeOut.restart();
+            if (root.shownLine.length > 0)
+                fadeIn.restart();
         } else if (root.pendingLine.length > 0) {
+            root.leavingLine = "";
+            leavingText.opacity = 0;
             root.shownLine = root.pendingLine;
             replyText.opacity = 0;
             fadeIn.restart();
         } else {
+            root.leavingLine = "";
+            leavingText.opacity = 0;
             root.shownLine = "";
             replyText.opacity = 0;
         }
@@ -179,16 +191,14 @@ Window {
 
     NumberAnimation {
         id: fadeOut
-        target: replyText
+        target: leavingText
         property: "opacity"
         to: 0
-        duration: 450
-        easing.type: Easing.InOutQuad
+        duration: 900
+        easing.type: Easing.Linear
         onFinished: {
-            root.shownLine = root.pendingLine;
-            replyText.opacity = 0;
-            if (root.shownLine.length > 0)
-                fadeIn.restart();
+            root.leavingLine = "";
+            leavingText.opacity = 0;
         }
     }
 
@@ -198,8 +208,23 @@ Window {
         property: "opacity"
         from: 0
         to: 1
-        duration: 550
-        easing.type: Easing.InOutQuad
+        duration: 900
+        easing.type: Easing.Linear
+    }
+
+    Text {
+        id: leavingText
+        visible: root.leavingLine.length > 0 || opacity > 0
+        opacity: 0
+        anchors.verticalCenter: parent.verticalCenter
+        anchors.left: omi.right
+        anchors.leftMargin: 28
+        width: Math.min(420, root.width * 0.36)
+        wrapMode: Text.WordWrap
+        color: root.foregroundColor
+        font.family: root.systemFont
+        font.pixelSize: 28
+        text: root.leavingLine
     }
 
     Text {
