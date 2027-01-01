@@ -936,8 +936,8 @@ fn scene_rect(item: &serde_json::Value) -> (f32, f32, f32, f32) {
         }) as f32;
         return crate::grid::cell_rect(col as f32, row, col_span, row_span);
     }
-    let default_w = if image { 0.48 } else { 0.16 };
-    let default_h = if image { 0.42 } else { 0.10 };
+    let default_w = if image { 0.74 } else { 0.16 };
+    let default_h = if image { 0.56 } else { 0.10 };
     (
         item["x"].as_f64().unwrap_or(-1.0) as f32,
         item["y"].as_f64().unwrap_or(-1.0) as f32,
