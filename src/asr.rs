@@ -5,6 +5,31 @@ use std::path::Path;
 
 pub struct Recognizer {
     pub(crate) models: tinyasr::Models,
+    vad: tinyasr::Vad,
+}
+
+/// Speech activity from the same Silero detector the recognizer uses.
+/// This turns on while speech audio is being decoded, before words come back.
+pub struct SpeechWatch {
+    state: tinyasr::VadState,
+    pending: Vec<f32>,
+    on: bool,
+}
+
+impl SpeechWatch {
+    pub fn new() -> Self {
+        Self {
+            state: tinyasr::VadState::new(),
+            pending: Vec::new(),
+            on: false,
+        }
+    }
+
+    pub fn reset(&mut self) {
+        self.state = tinyasr::VadState::new();
+        self.pending.clear();
+        self.on = false;
+    }
 }
 
 impl Recognizer {
@@ -17,10 +42,28 @@ impl Recognizer {
             vad: &vad,
         })
         .map_err(|err| anyhow::anyhow!("tinyasr models: {err}"))?;
+        let vad_model = tinyasr::Vad::from_onnx(&vad)
+            .map_err(|err| anyhow::anyhow!("speech detector: {err}"))?;
         // Models keeps pointers into the file bytes only while loading; the crate copies what it needs.
         std::mem::forget(asr);
         std::mem::forget(vad);
-        Ok(Self { models })
+        Ok(Self {
+            models,
+            vad: vad_model,
+        })
+    }
+
+    /// True while this audio is speech the recognizer is decoding.
+    pub fn speech_in(&self, watch: &mut SpeechWatch, samples: &[f32]) -> bool {
+        const CHUNK: usize = 512;
+        watch.pending.extend_from_slice(samples);
+        while watch.pending.len() >= CHUNK {
+            let frame: Vec<f32> = watch.pending.drain(..CHUNK).collect();
+            let p = self.vad.chunk(&mut watch.state, &frame);
+            // Same hysteresis as tinyasr: speech starts above 0.5 and ends at or below 0.35.
+            watch.on = p > 0.5 || (watch.on && p > 0.35);
+        }
+        watch.on
     }
 
     pub fn transcribe_wav(&self, path: &Path) -> Result<String> {
