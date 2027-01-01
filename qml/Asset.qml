@@ -39,6 +39,7 @@ Window {
     property int specSeq: 0
     property string endpoint: ""
     property string specName: ""
+    property string runtimeDir: ""
 
     function readEndpoint() {
         const xhr = new XMLHttpRequest()
@@ -52,7 +53,7 @@ Window {
                 specRetry.restart()
             }
         }
-        xhr.open("GET", "file:///run/user/1000/olu/endpoint")
+        xhr.open("GET", "file://" + root.runtimeDir + "/endpoint")
         xhr.send()
     }
 
@@ -124,6 +125,8 @@ Window {
         const args = Qt.application.arguments
         for (let i = 0; i < args.length; i++) {
             const value = String(args[i])
+            if (value.indexOf("/olu") >= 0 && !value.endsWith(".json") && !value.endsWith(".qml"))
+                root.runtimeDir = value
             if (value.endsWith(".json")) {
                 root.specPath = value
                 const slash = value.lastIndexOf("/")

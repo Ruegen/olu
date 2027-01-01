@@ -558,7 +558,7 @@ impl Session {
         let pulled = if crate::video::wants_youtube(request) {
             crate::video::youtube_embed(request, muted)
         } else {
-            crate::video::pull()
+            crate::video::named_video(request)
         };
         match pulled {
             Ok(path) => {
@@ -1208,13 +1208,21 @@ fn local_photo_layout(photos: &[String]) -> String {
 }
 
 fn place_last_photos(photos: &[String]) -> anyhow::Result<Vec<crate::browse::SceneItem>> {
-    if local_photos_requested() {
-        return parse_photos(&local_photo_layout(photos), photos);
-    }
-    match crate::grok::choose_photo_layout(photos).and_then(|raw| parse_photos(&raw, photos)) {
-        Ok(items) => Ok(items),
-        Err(_) => parse_photos(&local_photo_layout(photos), photos),
-    }
+    // The stack is sized from each photo's real shape. No layout call is thrown away.
+    parse_photos(&photo_paths_json(photos), photos)
+}
+
+fn photo_paths_json(photos: &[String]) -> String {
+    let items: Vec<String> = photos
+        .iter()
+        .map(|photo| {
+            format!(
+                "{{\"kind\":\"image\",\"image\":{}}}",
+                serde_json::to_string(photo).unwrap_or_else(|_| "\"\"".into())
+            )
+        })
+        .collect();
+    format!("{{\"items\":[{}]}}", items.join(","))
 }
 
 fn parse_photos(raw: &str, photos: &[String]) -> anyhow::Result<Vec<crate::browse::SceneItem>> {
@@ -1866,7 +1874,7 @@ mod tests {
             "/tmp/d.jpg".into(),
             "/tmp/e.jpg".into(),
         ];
-        let scene = super::parse_photos(&super::local_photo_layout(&photos), &photos)
+        let scene = super::parse_photos(&super::photo_paths_json(&photos), &photos)
             .expect("local photo stack");
         assert_eq!(scene.len(), 5);
         let (canvas_x, _, canvas_w, canvas_h) = crate::browse::media_canvas();
