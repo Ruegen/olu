@@ -418,7 +418,6 @@ impl Session {
                     inner.history.push(("Person".into(), line.to_string()));
                     inner.history.push((NAME.into(), answer.clone()));
                     inner.view.mode = "idle".into();
-                    inner.view.text.clear();
                     if let Some(reaction) = mood::mood_for_reply(&answer) {
                         inner.view.reaction = reaction.into();
                     }

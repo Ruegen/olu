@@ -1,4 +1,5 @@
 use anyhow::Result;
+use std::io::Write;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -74,9 +75,9 @@ impl Player {
         let wav = crate::paths::runtime_dir().join("reply-play.wav");
         std::fs::create_dir_all(crate::paths::runtime_dir())?;
         // HDMI stays suspended until audio starts, and the first words were lost.
-        // Wake the sink, then lead with a short silence so the greeting stays whole.
+        // Keep a short lead so the first word is not in that wake gap.
         wake_sink(&target);
-        let mut lead = vec![0.0f32; (rate as usize) / 25];
+        let mut lead = vec![0.0f32; (rate as usize) / 8];
         lead.extend_from_slice(samples);
         crate::tts::write_wav(&wav, &lead, rate)?;
         let _ = std::fs::write(crate::paths::runtime_dir().join("last-sink"), &target);
@@ -91,7 +92,13 @@ impl Player {
             return Ok(());
         }
         let mut child = std::process::Command::new("pw-play")
-            .args(["--target", &target, &wav.display().to_string()])
+            .args([
+                "--target",
+                &target,
+                "--latency",
+                "20ms",
+                &wav.display().to_string(),
+            ])
             .spawn()?;
         mark_reply_started();
         let started = Instant::now();
@@ -127,9 +134,46 @@ fn mark_reply_started() {
 }
 
 fn wake_sink(target: &str) {
-    // Unsuspend, but do not wait for RUNNING. The sink only reports RUNNING
-    // after playback has already started, and that wait delayed every reply.
     let _ = pactl(&["suspend-sink", target, "0"]);
+}
+
+/// HDMI on this desk stays suspended until sound is already playing.
+/// A silent stream keeps the speakers awake so the first word is not cut off.
+pub fn keep_desk_speakers_awake() -> Result<std::process::Child> {
+    let target = desktop_sink();
+    wake_sink(&target);
+    let mut child = std::process::Command::new("pw-play")
+        .args([
+            "--target",
+            &target,
+            "--raw",
+            "--rate",
+            "48000",
+            "--channels",
+            "2",
+            "--format",
+            "s16",
+            "--volume",
+            "0",
+            "--latency",
+            "20ms",
+            "-",
+        ])
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()?;
+    if let Some(mut stdin) = child.stdin.take() {
+        std::thread::spawn(move || {
+            let zeros = [0u8; 4800];
+            loop {
+                if stdin.write_all(&zeros).is_err() {
+                    break;
+                }
+            }
+        });
+    }
+    Ok(child)
 }
 
 fn desktop_sink() -> String {
