@@ -62,6 +62,11 @@ fn main() -> Result<()> {
             let text = asr.transcribe_wav(std::path::Path::new(&path))?;
             println!("{text}");
         }
+        Some("playback-check") => {
+            let path = args.next().expect("monitor wav");
+            let other = args.next().unwrap_or_else(|| "skip".into());
+            playback_check(std::path::Path::new(&path), &other)?;
+        }
         Some("speak") => {
             let text = args.next().expect("text");
             let wav = args.next().expect("wav");
@@ -467,6 +472,44 @@ fn listen_once(
             });
         }
     }
+}
+
+/// Feed a recorded speaker-monitor wav through the same reject path used while listening.
+fn playback_check(path: &std::path::Path, other: &str) -> Result<()> {
+    let recognizer = asr::Recognizer::load()?;
+    let samples = asr::Recognizer::wav_samples(path)?;
+    let played = recognizer.transcribe_samples(&samples)?;
+    playback::write_video_flag(true, false);
+    if !played.trim().is_empty() {
+        playback::note_playback_match(&played);
+    }
+    let mut tail = playback::PlaybackTail::new();
+    for chunk in samples.chunks(1600) {
+        tail.push(chunk, mic::chunk_level(chunk) > 0.04);
+    }
+    let video_heard = played.trim().to_string();
+    let ignored = !video_heard.is_empty()
+        && command_from_playback(&recognizer, &video_heard, &video_heard, &tail);
+    let other_ignored = command_from_playback(&recognizer, other, &video_heard, &tail);
+    let other_intent = format!("{:?}", intent::parse(other));
+    let video_intent = format!("{:?}", intent::parse(&video_heard));
+    println!("monitor_heard: {video_heard}");
+    println!("video_intent: {video_intent}");
+    println!("video_command_ignored: {ignored}");
+    println!("other_command: {other}");
+    println!("other_intent: {other_intent}");
+    println!("other_command_ignored: {other_ignored}");
+    playback::write_video_flag(false, true);
+    if video_heard.is_empty() {
+        anyhow::bail!("the speaker monitor recording had no speech");
+    }
+    if !ignored {
+        anyhow::bail!("a line spoken by the playback was not ignored");
+    }
+    if other_ignored {
+        anyhow::bail!("the separate command was rejected as playback");
+    }
+    Ok(())
 }
 
 fn command_from_playback(
