@@ -1,8 +1,14 @@
 use anyhow::{Context, Result};
 use serde_json::Value;
+use std::collections::HashMap;
 use std::process::Command;
+use std::sync::atomic::{AtomicI64, Ordering};
 
 const SLOTS: i64 = 10;
+/// The bar always shows the first five desktops of a monitor, even when they are empty.
+const ALWAYS_SHOWN: i64 = 5;
+
+static HELD: AtomicI64 = AtomicI64::new(0);
 
 pub fn last_workspace() -> Result<i64> {
     let monitors = hypr_json(&["monitors", "-j"])?;
@@ -13,7 +19,36 @@ pub fn last_workspace() -> Result<i64> {
         .context("no monitor")?;
     let name = focused["name"].as_str().unwrap_or("");
     let block = monitor_block(name).unwrap_or(0);
-    Ok((block + 1) * SLOTS)
+    let highest = highest_other_slot(block, name, &monitors)?;
+    let slot = slot_after(highest).context("no desktop left after the others")?;
+    Ok(block * SLOTS + slot)
+}
+
+pub fn remember(id: i64) {
+    if id > 0 {
+        HELD.store(id, Ordering::SeqCst);
+    }
+}
+
+pub fn held() -> Option<i64> {
+    let id = HELD.load(Ordering::SeqCst);
+    if id > 0 { Some(id) } else { None }
+}
+
+pub fn slot_of(id: i64) -> i64 {
+    (id - 1).rem_euclid(SLOTS) + 1
+}
+
+pub fn workspace_for_slot(slot: i64) -> Result<i64> {
+    let monitors = hypr_json(&["monitors", "-j"])?;
+    let focused = monitors
+        .as_array()
+        .and_then(|items| items.iter().find(|m| m["focused"].as_bool() == Some(true)))
+        .or_else(|| monitors.as_array().and_then(|items| items.first()))
+        .context("no monitor")?;
+    let name = focused["name"].as_str().unwrap_or("");
+    let block = monitor_block(name).unwrap_or(0);
+    Ok(block * SLOTS + slot)
 }
 
 pub fn active_workspace() -> Result<i64> {
@@ -39,6 +74,71 @@ pub fn focus(workspace: i64) -> Result<()> {
         anyhow::bail!("could not switch to workspace {workspace}");
     }
     Ok(())
+}
+
+pub fn is_olu_title(title: &str) -> bool {
+    title == "Olu" || title == "olu-omi" || title.contains("olu-asset")
+}
+
+fn slot_after(highest_other: i64) -> Option<i64> {
+    let highest = highest_other.max(ALWAYS_SHOWN);
+    if highest >= SLOTS {
+        None
+    } else {
+        Some(highest + 1)
+    }
+}
+
+fn highest_other_slot(block: i64, monitor: &str, monitors: &Value) -> Result<i64> {
+    let base = block * SLOTS;
+    let workspaces = hypr_json(&["workspaces", "-j"])?;
+    let clients = hypr_json(&["clients", "-j"])?;
+    let mut titles: HashMap<i64, Vec<String>> = HashMap::new();
+    if let Some(items) = clients.as_array() {
+        for client in items {
+            let Some(id) = client["workspace"]["id"].as_i64() else {
+                continue;
+            };
+            let title = client["title"].as_str().unwrap_or("").to_string();
+            titles.entry(id).or_default().push(title);
+        }
+    }
+    let mut active = Vec::new();
+    if let Some(items) = monitors.as_array() {
+        for item in items {
+            if let Some(id) = item["activeWorkspace"]["id"].as_i64() {
+                active.push(id);
+            }
+        }
+    }
+    let mut highest = ALWAYS_SHOWN;
+    let Some(items) = workspaces.as_array() else {
+        return Ok(highest);
+    };
+    for workspace in items {
+        let Some(id) = workspace["id"].as_i64() else {
+            continue;
+        };
+        if id <= base || id > base + SLOTS {
+            continue;
+        }
+        if workspace["monitor"].as_str() != Some(monitor) && workspace["monitor"].as_str().is_some() {
+            continue;
+        }
+        let here = titles.get(&id).map(Vec::as_slice).unwrap_or(&[]);
+        if !here.is_empty() && here.iter().all(|title| is_olu_title(title)) {
+            continue;
+        }
+        let slot = id - base;
+        let empty = here.is_empty();
+        if empty && !active.contains(&id) && slot > ALWAYS_SHOWN {
+            continue;
+        }
+        if slot > highest {
+            highest = slot;
+        }
+    }
+    Ok(highest)
 }
 
 fn monitor_block(connector: &str) -> Option<i64> {
@@ -74,8 +174,14 @@ mod tests {
     use super::*;
 
     #[test]
-    fn last_slot_is_the_end_of_a_block() {
-        assert_eq!((2 + 1) * SLOTS, 30);
-        assert_eq!((0 + 1) * SLOTS, 10);
+    fn olu_is_the_desktop_after_the_others() {
+        assert_eq!(slot_after(2), Some(6));
+        assert_eq!(slot_after(5), Some(6));
+        assert_eq!(slot_after(7), Some(8));
+        assert_eq!(slot_after(9), Some(10));
+        assert_eq!(slot_after(10), None);
+        assert_eq!(2 * SLOTS + 6, 26);
+        assert_eq!(slot_of(26), 6);
+        assert_eq!(slot_of(30), 10);
     }
 }
