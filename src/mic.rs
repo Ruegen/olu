@@ -473,11 +473,24 @@ fn meter_once(
 fn die_with_parent() {
     unsafe extern "C" {
         fn prctl(option: i32, arg2: u64, arg3: u64, arg4: u64, arg5: u64) -> i32;
+        fn sigemptyset(set: *mut SigSet) -> i32;
+        fn sigaddset(set: *mut SigSet, signum: i32) -> i32;
+        fn pthread_sigmask(how: i32, set: *const SigSet, old: *mut SigSet) -> i32;
+    }
+    #[repr(C)]
+    struct SigSet {
+        bits: [u64; 16],
     }
     const PR_SET_PDEATHSIG: i32 = 1;
-    const SIGTERM: u64 = 15;
+    const SIGTERM: i32 = 15;
+    const SIG_UNBLOCK: i32 = 1;
+    // The talk process blocks SIGTERM. A child that inherits that mask never exits.
     unsafe {
-        prctl(PR_SET_PDEATHSIG, SIGTERM, 0, 0, 0);
+        let mut set = SigSet { bits: [0; 16] };
+        sigemptyset(&mut set);
+        sigaddset(&mut set, SIGTERM);
+        pthread_sigmask(SIG_UNBLOCK, &set, std::ptr::null_mut());
+        prctl(PR_SET_PDEATHSIG, SIGTERM as u64, 0, 0, 0);
     }
 }
 
