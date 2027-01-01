@@ -24,6 +24,7 @@ mod hypr;
 mod interaction;
 mod video;
 mod watch;
+mod work;
 mod workspace;
 mod youtube_view;
 
@@ -543,13 +544,15 @@ fn listen_once(
     let mut playback_asr = tinyasr::Session::new(&recognizer.models, &["en"], Default::default());
     let mut playback_tail = playback::PlaybackTail::new();
     let mut playback_turn = String::new();
-    let mut was_speaking = false;
     let mut seen_devices = mic::device_gen();
     let mut turn = String::new();
     let mut last_voice = Instant::now();
     let mut heard_voice = false;
-    // A short pause inside a sentence is not the end of the turn.
-    const END_SILENCE: Duration = Duration::from_millis(1200);
+    let mut mix = playback::Mix::new();
+    let mut stopped_for_voice = false;
+    // After words are recognized, a shorter quiet ends the turn.
+    // A pause inside the sentence still keeps it open while recognition continues.
+    const END_SILENCE: Duration = Duration::from_millis(700);
     session.set_mode("listening");
     loop {
         if mic::device_gen() != seen_devices {
@@ -592,28 +595,18 @@ fn listen_once(
                 }
             }
         }
-        if speaking.load(std::sync::atomic::Ordering::SeqCst) || mic::playback_active() {
-            was_speaking = true;
-            continue;
-        }
-        if was_speaking {
-            // Drop the speaker tail still in the room after playback ends.
-            // The chunk already read is part of that tail and must not reach ASR.
-            for _ in 0..12 {
-                let _ = mic::read_pcm(&mut pcm, 1600)?;
-                if let Some(stream) = monitor.as_mut() {
-                    let _ = mic::read_pcm(stream, 1600);
-                }
-            }
-            asr = tinyasr::Session::new(&recognizer.models, &["en"], Default::default());
-            playback_asr = tinyasr::Session::new(&recognizer.models, &["en"], Default::default());
-            playback_turn.clear();
-            was_speaking = false;
-            turn.clear();
-            heard_voice = false;
-            session.set_mode("listening");
-            continue;
-        }
+        let speaking_now =
+            speaking.load(std::sync::atomic::Ordering::SeqCst) || mic::playback_active();
+        let mode = session.mode();
+        let busy = speaking_now || mode == "speaking" || mode == "thinking" || mode == "working";
+        mix.push_monitor(&played);
+        // Olu's own speech and video sound are on the speaker monitor.
+        // Remove that mix before deciding that a person started talking.
+        let chunk = if speaking_now || video_up {
+            mix.clean(&chunk).0
+        } else {
+            chunk
+        };
         if mic::chunk_level(&chunk) > 0.08 {
             if !heard_voice {
                 crate::interaction::write(
@@ -627,7 +620,9 @@ fn listen_once(
                 last_voice = Instant::now();
             }
             heard_voice = true;
-            session.set_mode("listening");
+            if !speaking_now {
+                session.set_mode("listening");
+            }
         }
         for event in asr.push(&chunk) {
             match event {
@@ -645,12 +640,34 @@ fn listen_once(
                         turn.push_str(text.trim());
                         last_voice = Instant::now();
                         heard_voice = true;
+                        if busy
+                            && !stopped_for_voice
+                            && user_interruption(turn.trim(), &playback_turn, video_up)
+                        {
+                            session.interrupt();
+                            stopped_for_voice = true;
+                            crate::interaction::write("interrupt", turn.trim());
+                        }
                     }
                 }
                 tinyasr::Event::Partial { open, tail } => {
                     if !open.is_empty() || !tail.is_empty() {
                         last_voice = Instant::now();
                         heard_voice = true;
+                        let partial = open
+                            .iter()
+                            .chain(tail.iter())
+                            .map(|word| word.text.as_str())
+                            .collect::<Vec<_>>()
+                            .join(" ");
+                        if busy
+                            && !stopped_for_voice
+                            && user_interruption(partial.trim(), &playback_turn, video_up)
+                        {
+                            session.interrupt();
+                            stopped_for_voice = true;
+                            crate::interaction::write("interrupt", partial.trim());
+                        }
                     }
                 }
                 _ => {}
@@ -669,12 +686,14 @@ fn listen_once(
                     "own-voice"
                 };
                 crate::interaction::write("ignored", &format!("{reason} {text}"));
+                stopped_for_voice = false;
                 continue;
             }
             if video_up && command_from_playback(recognizer, &text, &playback_turn, &playback_tail) {
                 let _ = std::fs::write(paths::runtime_dir().join("heard-ignored"), &text);
                 crate::interaction::write("ignored", &format!("playback {text}"));
                 session.set_mode("listening");
+                stopped_for_voice = false;
                 continue;
             }
             let _ = std::fs::write(paths::runtime_dir().join("heard"), &text);
@@ -685,6 +704,7 @@ fn listen_once(
                 text,
                 reply: None,
             });
+            stopped_for_voice = false;
         }
     }
 }
@@ -746,6 +766,21 @@ fn command_from_playback(
         playback::note_playback_match(&played);
     }
     playback::texts_match(heard, &played)
+}
+
+fn user_interruption(heard: &str, playback_turn: &str, video_up: bool) -> bool {
+    let heard = heard.trim();
+    if heard.is_empty() || heard_own_voice(heard) {
+        return false;
+    }
+    // Video words are rejected from the playback transcript already collected.
+    // The slower tail transcription stays on the finished turn, not on the interrupt.
+    if video_up
+        && (playback::heard_from_playback(heard) || playback::texts_match(heard, playback_turn))
+    {
+        return false;
+    }
+    true
 }
 
 fn heard_own_voice(heard: &str) -> bool {
