@@ -306,12 +306,6 @@ Window {
         onTriggered: root.pull()
     }
 
-    Timer {
-        interval: 30
-        running: true
-        repeat: true
-        onTriggered: root.pullMic()
-    }
 
     property int omiReactionSeq: 0
     property string omiReaction: ""
@@ -330,15 +324,16 @@ Window {
             color: String(root.accentColor),
             visible: !root.assetFullscreen,
             reaction: root.omiReaction,
-            reaction_seq: root.omiReactionSeq
+            reaction_seq: root.omiReactionSeq,
+            bouncing: root.bouncing
         }))
     }
 
     onArticleModeChanged: root.pushOmiPlace()
     Connections {
         target: omi
-        function onXChanged() { root.pushOmiPlace() }
-        function onYChanged() { root.pushOmiPlace() }
+        function onXChanged() { if (!root.bouncing) root.pushOmiPlace() }
+        function onYChanged() { if (!root.bouncing) root.pushOmiPlace() }
         function onWidthChanged() { root.pushOmiPlace() }
         function onHeightChanged() { root.pushOmiPlace() }
         function onModeChanged() { root.pushOmiPlace() }
@@ -929,6 +924,17 @@ Window {
         xhr.open("POST", root.endpoint + "/hear")
         xhr.send("clear")
     }
+
+    Shortcut { sequence: "1"; enabled: !root.passwordVisible; onActivated: root.switchDesktop(1) }
+    Shortcut { sequence: "2"; enabled: !root.passwordVisible; onActivated: root.switchDesktop(2) }
+    Shortcut { sequence: "3"; enabled: !root.passwordVisible; onActivated: root.switchDesktop(3) }
+    Shortcut { sequence: "4"; enabled: !root.passwordVisible; onActivated: root.switchDesktop(4) }
+    Shortcut { sequence: "5"; enabled: !root.passwordVisible; onActivated: root.switchDesktop(5) }
+    Shortcut { sequence: "6"; enabled: !root.passwordVisible; onActivated: root.switchDesktop(6) }
+    Shortcut { sequence: "7"; enabled: !root.passwordVisible; onActivated: root.switchDesktop(7) }
+    Shortcut { sequence: "8"; enabled: !root.passwordVisible; onActivated: root.switchDesktop(8) }
+    Shortcut { sequence: "9"; enabled: !root.passwordVisible; onActivated: root.switchDesktop(9) }
+    Shortcut { sequence: "0"; enabled: !root.passwordVisible; onActivated: root.switchDesktop(root.lastSlot) }
 
     Shortcut {
         sequence: "Esc"

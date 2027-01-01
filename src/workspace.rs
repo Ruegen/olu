@@ -9,12 +9,56 @@ const SLOTS: i64 = 10;
 const ALWAYS_SHOWN: i64 = 5;
 
 static HELD: AtomicI64 = AtomicI64::new(0);
+static MONITOR: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
+static RETURN_TO: AtomicI64 = AtomicI64::new(0);
 
-pub fn last_workspace() -> Result<i64> {
-    let monitors = hypr_json(&["monitors", "-j"])?;
+pub fn remember_monitor(name: &str) {
+    if !name.is_empty() {
+        *MONITOR.lock().expect("olu monitor") = name.to_string();
+    }
+}
+
+pub fn talk_monitor() -> String {
+    let held = MONITOR.lock().expect("olu monitor").clone();
+    if !held.is_empty() {
+        return held;
+    }
+    focused_monitor_name().unwrap_or_default()
+}
+
+pub fn remember_return(id: i64) {
+    if id > 0 {
+        RETURN_TO.store(id, Ordering::SeqCst);
+    }
+}
+
+pub fn return_workspace() -> Option<i64> {
+    let id = RETURN_TO.load(Ordering::SeqCst);
+    if id > 0 { Some(id) } else { None }
+}
+
+pub fn focused_monitor_name() -> Option<String> {
+    let monitors = hypr_json(&["monitors", "-j"]).ok()?;
     let focused = monitors
         .as_array()
         .and_then(|items| items.iter().find(|m| m["focused"].as_bool() == Some(true)))
+        .or_else(|| monitors.as_array().and_then(|items| items.first()))?;
+    focused["name"].as_str().map(str::to_string)
+}
+
+pub fn last_workspace() -> Result<i64> {
+    let monitors = hypr_json(&["monitors", "-j"])?;
+    let held = talk_monitor();
+    let focused = monitors
+        .as_array()
+        .and_then(|items| {
+            items.iter().find(|m| m["name"].as_str() == Some(held.as_str()))
+        })
+        .or_else(|| {
+            monitors
+                .as_array()
+                .and_then(|items| items.iter().find(|m| m["focused"].as_bool() == Some(true)))
+        })
         .or_else(|| monitors.as_array().and_then(|items| items.first()))
         .context("no monitor")?;
     let name = focused["name"].as_str().unwrap_or("");
@@ -41,9 +85,15 @@ pub fn slot_of(id: i64) -> i64 {
 
 pub fn workspace_for_slot(slot: i64) -> Result<i64> {
     let monitors = hypr_json(&["monitors", "-j"])?;
+    let held = talk_monitor();
     let focused = monitors
         .as_array()
-        .and_then(|items| items.iter().find(|m| m["focused"].as_bool() == Some(true)))
+        .and_then(|items| items.iter().find(|m| m["name"].as_str() == Some(held.as_str())))
+        .or_else(|| {
+            monitors
+                .as_array()
+                .and_then(|items| items.iter().find(|m| m["focused"].as_bool() == Some(true)))
+        })
         .or_else(|| monitors.as_array().and_then(|items| items.first()))
         .context("no monitor")?;
     let name = focused["name"].as_str().unwrap_or("");
@@ -126,7 +176,16 @@ fn highest_other_slot(block: i64, monitor: &str, monitors: &Value) -> Result<i64
             continue;
         }
         let here = titles.get(&id).map(Vec::as_slice).unwrap_or(&[]);
-        if !here.is_empty() && here.iter().all(|title| is_olu_title(title)) {
+        // A window can map before its title is set. An untitled window is not
+        // someone else's desktop.
+        let named: Vec<&String> = here.iter().filter(|title| !title.is_empty()).collect();
+        if !named.is_empty() && named.iter().all(|title| is_olu_title(title)) {
+            continue;
+        }
+        if named.is_empty() && !here.is_empty() {
+            continue;
+        }
+        if held().is_some_and(|held_id| held_id == id) {
             continue;
         }
         let slot = id - base;

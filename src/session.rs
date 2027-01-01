@@ -314,7 +314,8 @@ impl Session {
                 inner.view.mode = "listening".into();
                 inner.view.reaction.clear();
                 if !inner.view.video.is_empty() {
-                    inner.view.video_state = "stopped".into();
+                    inner.view.video.clear();
+                    inner.view.video_state.clear();
                     inner.view.video_fullscreen = false;
                     Self::note_video_command(&mut inner.view, "stop");
                     inner.view.video_frame.clear();
@@ -401,7 +402,9 @@ impl Session {
             }
             Intent::Close => {
                 self.player.cut();
-                let previous = self.inner.lock().expect("session").previous_workspace;
+                let previous = crate::workspace::return_workspace()
+                    .or(self.inner.lock().expect("session").previous_workspace);
+                let _ = std::fs::write(crate::paths::runtime_dir().join("quit"), "1");
                 if let Some(prev) = previous {
                     let _ = crate::workspace::focus(prev);
                 }
@@ -409,7 +412,17 @@ impl Session {
             }
             Intent::Hotkeys => {
                 let mut inner = self.inner.lock().expect("session");
-                inner.view.text = format!("{NAME}\n{HOTKEY}\nLast desktop  Super+0");
+                let slot = crate::workspace::held()
+                    .map(crate::workspace::slot_of)
+                    .unwrap_or(0);
+                let last_key = if slot == 10 {
+                    "Super+0".to_string()
+                } else if slot > 0 {
+                    format!("Super+{slot}")
+                } else {
+                    "the last desktop".to_string()
+                };
+                inner.view.text = format!("{NAME}\n{HOTKEY}\nLast desktop  {last_key}");
                 inner.view.mode = "idle".into();
                 inner.view.text.clone()
             }
@@ -726,7 +739,7 @@ impl Session {
             } else {
                 y
             };
-            let (x, y, width, _) = fit_piece(x, y, width, need)?;
+            let (x, y, width, height) = fit_piece(x, y, width, need)?;
             if index >= cards.len() || !used_index.insert(index) {
                 anyhow::bail!("Grok chose an article that is not available.");
             }
@@ -739,6 +752,7 @@ impl Session {
             article.x = x;
             article.y = y;
             article.width = width;
+            article.height = height;
             if !use_image || image_too_small(&article.image) {
                 article.image.clear();
             }
@@ -1141,11 +1155,8 @@ fn parse_scene(raw: &str) -> anyhow::Result<Vec<crate::browse::SceneItem>> {
         // A lone picture fills the open desktop. A chart that also has labels
         // must keep its grid place, or the enlarged chart covers the labels.
         let written = !item["text"].as_str().unwrap_or("").trim().is_empty();
-        let (x, y, width, height) = if items.len() == 1 && (media || written) {
-            crate::browse::fill_media_rect(0)
-        } else {
-            sized_image_rect(item)
-        };
+        let (x, y, width, height) = sized_image_rect(item);
+        let _ = (media, written);
         let (x, y, width, height) = fit_piece(x, y, width, height)?;
         let kind = item["kind"].as_str().unwrap_or("text").to_string();
         let text = item["text"].as_str().unwrap_or("").to_string();
@@ -1208,8 +1219,8 @@ fn local_photo_layout(photos: &[String]) -> String {
 }
 
 fn place_last_photos(photos: &[String]) -> anyhow::Result<Vec<crate::browse::SceneItem>> {
-    // The stack is sized from each photo's real shape. No layout call is thrown away.
-    parse_photos(&photo_paths_json(photos), photos)
+    let raw = crate::grok::choose_photo_layout(photos)?;
+    parse_photos(&raw, photos)
 }
 
 fn photo_paths_json(photos: &[String]) -> String {
@@ -1248,10 +1259,21 @@ fn parse_photos(raw: &str, photos: &[String]) -> anyhow::Result<Vec<crate::brows
                 .unwrap_or_default()
         })
         .collect();
-    let placed = spread_photo_rects(&images);
     for (index, image) in images.into_iter().enumerate() {
-        let (x, y, width, height) = placed[index];
+        let item = items.get(index).cloned().unwrap_or(serde_json::Value::Null);
+        let (x, y, width, height) = sized_image_rect(&item);
+        let aspect = photo_aspect(&image);
+        let (width, height) = fit_photo_aspect(width, height, aspect);
         let (x, y, width, height) = fit_piece(x, y, width, height)?;
+        let (x, y, width, height) = if check_photo_fill(width, height).is_err() {
+            let (cx, cy, cw, ch) = crate::browse::media_canvas();
+            let (width, height) = fit_photo_aspect(cw, ch, photo_aspect(&image));
+            let x = cx + (index as f32) * 0.018;
+            let y = cy;
+            fit_piece(x, y, width, height)?
+        } else {
+            (x, y, width, height)
+        };
         check_visible(x, y, width, height)?;
         check_photo_fill(width, height)?;
         scene.push(crate::browse::SceneItem {
@@ -1359,11 +1381,58 @@ fn check_visible(x: f32, y: f32, width: f32, height: f32) -> anyhow::Result<()> 
     Ok(())
 }
 
+fn png_size(data: &[u8]) -> Option<(u32, u32)> {
+    if data.len() < 24 || &data[..8] != b"\x89PNG\r\n\x1a\n" {
+        return None;
+    }
+    let width = u32::from_be_bytes(data[16..20].try_into().ok()?);
+    let height = u32::from_be_bytes(data[20..24].try_into().ok()?);
+    Some((width, height))
+}
+
+fn webp_size(data: &[u8]) -> Option<(u32, u32)> {
+    if data.len() < 30 || &data[..4] != b"RIFF" || &data[8..12] != b"WEBP" {
+        return None;
+    }
+    match &data[12..16] {
+        b"VP8X" if data.len() >= 30 => {
+            let width = 1 + u32::from_le_bytes([data[24], data[25], data[26], 0]);
+            let height = 1 + u32::from_le_bytes([data[27], data[28], data[29], 0]);
+            Some((width, height))
+        }
+        b"VP8 " if data.len() >= 30 => {
+            let width = u16::from_le_bytes([data[26], data[27]]) as u32 & 0x3fff;
+            let height = u16::from_le_bytes([data[28], data[29]]) as u32 & 0x3fff;
+            Some((width, height))
+        }
+        b"VP8L" if data.len() >= 25 => {
+            let bits = u32::from_le_bytes([data[21], data[22], data[23], data[24]]);
+            let width = (bits & 0x3fff) + 1;
+            let height = ((bits >> 14) & 0x3fff) + 1;
+            Some((width, height))
+        }
+        _ => None,
+    }
+}
+
+fn fit_photo_aspect(width: f32, height: f32, aspect: f32) -> (f32, f32) {
+    if aspect <= 0.05 || width <= 0.0 || height <= 0.0 {
+        return (width, height);
+    }
+    let screen = crate::grid::current_screen();
+    let pixel_aspect = aspect * screen.logical_h.max(1) as f32 / screen.logical_w.max(1) as f32;
+    if width / height > pixel_aspect {
+        (height * pixel_aspect, height)
+    } else {
+        (width, width / pixel_aspect)
+    }
+}
+
 fn photo_aspect(path: &str) -> f32 {
     let Ok(data) = std::fs::read(path) else {
         return 1.0;
     };
-    let Some((width, height)) = jpeg_size(&data) else {
+    let Some((width, height)) = jpeg_size(&data).or_else(|| png_size(&data)).or_else(|| webp_size(&data)) else {
         return 1.0;
     };
     if height == 0 {

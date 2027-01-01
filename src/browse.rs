@@ -22,6 +22,7 @@ pub struct Article {
     pub x: f32,
     pub y: f32,
     pub width: f32,
+    pub height: f32,
 }
 
 /// One thing Grok chose to show in the play area. The kind is whatever Grok asks for.
@@ -117,6 +118,8 @@ pub const OLU_SIZE_PX: f32 = 108.0;
 pub const OLU_MARGIN_X_PX: f32 = 42.0;
 pub const OLU_MARGIN_Y_PX: f32 = 42.0;
 pub const OLU_GAP_PX: f32 = 20.0;
+/// Photo windows extend left of the picture for the shadow. Keep that edge off Omi.
+pub const OMI_SHADOW_CLEAR_PX: f32 = 32.0;
 
 /// Shadow falls right and a little down, so pieces leave room for that light.
 pub const SHADOW_PAD_RIGHT_PX: f32 = 68.0;
@@ -140,7 +143,7 @@ pub fn olu_keepout() -> (f32, f32, f32, f32) {
     let left = ((OLU_MARGIN_X_PX - OLU_GAP_PX) / width).max(0.0);
     let top = ((height - OLU_SIZE_PX - OLU_MARGIN_Y_PX - OLU_GAP_PX - SHADOW_PAD_BOTTOM_PX) / height)
         .max(PLAY_TOP);
-    let right = ((OLU_MARGIN_X_PX + OLU_SIZE_PX + OLU_GAP_PX) / width).min(1.0);
+    let right = ((OLU_MARGIN_X_PX + OLU_SIZE_PX + OLU_GAP_PX + OMI_SHADOW_CLEAR_PX) / width).min(1.0);
     (left, top, (right - left).max(0.04), (1.0 - top).max(0.04))
 }
 
@@ -245,6 +248,9 @@ pub fn piece_is_clear(x: f32, y: f32, width: f32, height: f32) -> bool {
 /// One short piece of article text per card, so the desktop can space them apart.
 pub fn collect_articles(request: &str) -> Result<Vec<Article>> {
     let url = page_url(request);
+    if url.is_empty() {
+        bail!("Name the website to collect.");
+    }
     let home = dump_dom(&url)?;
     if access_denied(&home) {
         bail!("The website refused the headless browser.");
@@ -273,6 +279,7 @@ pub fn collect_articles(request: &str) -> Result<Vec<Article>> {
             x: 0.0,
             y: 0.0,
             width: 0.0,
+            height: 0.0,
         });
     }
     for text in plain {
@@ -286,6 +293,7 @@ pub fn collect_articles(request: &str) -> Result<Vec<Article>> {
             x: 0.0,
             y: 0.0,
             width: 0.0,
+            height: 0.0,
         });
     }
     let text = cards
@@ -310,6 +318,10 @@ pub fn wants_collection(text: &str) -> bool {
         || lower.contains("news from")
 }
 
+fn host_of(url: &str) -> String {
+    url.split('/').nth(2).unwrap_or("").to_ascii_lowercase()
+}
+
 fn page_url(request: &str) -> String {
     let lower = request.to_ascii_lowercase();
     if let Some(start) = lower.find("http://").or_else(|| lower.find("https://")) {
@@ -326,7 +338,7 @@ fn page_url(request: &str) -> String {
             return format!("https://{host}/");
         }
     }
-    "https://www.news.com.au/".into()
+    String::new()
 }
 
 fn dump_dom(url: &str) -> Result<String> {
@@ -396,7 +408,7 @@ fn headlines(html: &str, base: &str) -> Vec<(String, String)> {
             continue;
         }
         let absolute = absolutize(base, &href);
-        if !absolute.contains("news.com.au") && !absolute.starts_with(base) {
+        if !absolute.starts_with(base) && host_of(&absolute) != host_of(base) {
             continue;
         }
         let key = text.to_ascii_lowercase();
