@@ -25,6 +25,7 @@ Window {
     property int seenReaction: 0
     property int placeSeq: 0
     property string endpoint: ""
+    property string runtimeDir: ""
 
     function readEndpoint() {
         const xhr = new XMLHttpRequest()
@@ -38,7 +39,7 @@ Window {
                 placeRetry.restart()
             }
         }
-        xhr.open("GET", "file:///run/user/1000/olu/endpoint")
+        xhr.open("GET", "file://" + root.runtimeDir + "/endpoint")
         xhr.send()
     }
 
@@ -80,7 +81,15 @@ Window {
         xhr.send()
     }
 
-    Component.onCompleted: root.readEndpoint()
+    Component.onCompleted: {
+        const args = Qt.application.arguments
+        for (let i = 0; i < args.length; i++) {
+            const value = String(args[i])
+            if (value.indexOf("/olu") >= 0 && !value.endsWith(".qml"))
+                root.runtimeDir = value
+        }
+        root.readEndpoint()
+    }
 
     Timer {
         id: placeRetry

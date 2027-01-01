@@ -2,7 +2,6 @@ import QtQuick
 import QtQuick.Window
 import QtQuick.Effects
 import QtMultimedia
-import QtWebEngine
 import "../examples/qml"
 
 Window {
@@ -49,7 +48,8 @@ Window {
     property real replyOpacity: 0
     property string pendingLine: ""
     property string leavingLine: ""
-    property string micFile: "file:///run/user/1000/olu/mic-level"
+    property string runtimeDir: ""
+    property string micFile: runtimeDir ? ("file://" + runtimeDir + "/mic-level") : ""
     property var articles: []
     property var scene: []
     property string videoPath: ""
@@ -194,7 +194,13 @@ Window {
 
     Component.onCompleted: {
         // The desktop writes the local address before the window opens.
-        root.endpointUrl = "file:///run/user/1000/olu/endpoint";
+        const args = Qt.application.arguments
+        for (let i = 0; i < args.length; i++) {
+            const value = String(args[i])
+            if (value.indexOf("/olu") >= 0 && value.indexOf("endpoint") < 0 && !value.endsWith(".qml"))
+                root.runtimeDir = value
+        }
+        root.endpointUrl = root.runtimeDir ? ("file://" + root.runtimeDir + "/endpoint") : ""
         root.readEndpoint();
     }
 
@@ -228,10 +234,8 @@ Window {
             root.videoState = root.state.video_state || "";
             root.videoFullscreen = root.state.video_fullscreen === true;
             const seq = root.state.video_command_seq || 0;
-            if (seq !== root.videoCommandSeq) {
+            if (seq !== root.videoCommandSeq)
                 root.videoCommandSeq = seq;
-                root.runVideoCommand(root.state.video_command || "");
-            }
             root.articleMode = root.articles.length > 0 || root.scene.length > 0 || root.videoPath.length > 0;
             // Articles use their own cards. The spoken line stays empty while they are up.
             root.lineText = root.articleMode ? "" : (root.state.text || "");
@@ -447,137 +451,7 @@ Window {
         text: root.shownLine
     }
 
-    Rectangle {
-        id: videoFrame
-        readonly property var fitted: root.fitVideo()
-        x: fitted.x
-        y: fitted.y
-        width: fitted.w
-        height: fitted.h
-        visible: false
-        color: "transparent"
-        border.width: 0
-
-        Video {
-            id: clip
-            anchors.fill: parent
-            anchors.margins: 0
-            visible: !root.youtubeVideo
-            opacity: 0
-            source: (!root.youtubeVideo && root.videoPath) ? ("file://" + root.videoPath) : ""
-            muted: root.state.video_muted === true
-            fillMode: VideoOutput.PreserveAspectFit
-            loops: MediaPlayer.Infinite
-            onVisibleChanged: if (visible && root.videoState === "playing") play()
-        }
-
-        LiftShadow {
-            visible: !root.youtubeVideo
-            liftSource: clip
-        }
-
-        Image {
-            id: youtubePicture
-            anchors.fill: parent
-            visible: root.youtubeVideo && root.videoFrame.length > 0 && root.videoState !== "stopped"
-            fillMode: Image.PreserveAspectCrop
-            cache: false
-            source: visible ? ("file://" + root.videoFrame + "?n=" + root.videoFrameSeq) : ""
-        }
-
-        LiftShadow {
-            visible: root.youtubeVideo && !root.videoFullscreen
-            liftSource: youtubePicture
-        }
-
-        Text {
-            visible: root.videoState === "paused"
-            anchors.left: parent.left
-            anchors.bottom: parent.bottom
-            anchors.margins: 16
-            color: root.foregroundColor
-            font.family: root.systemFont
-            font.pixelSize: Math.max(18, Math.round(root.height / 32))
-            text: "Paused"
-        }
-    }
-
-    function youtubeVideoId(embed) {
-        const marker = "/embed/";
-        const at = String(embed).indexOf(marker);
-        if (at < 0)
-            return "";
-        return String(embed).substring(at + marker.length, at + marker.length + 11);
-    }
-
-    function youtubeHtml(embed) {
-        // Official IFrame player. loadHtml base URL supplies the required Referer.
-        const id = root.youtubeVideoId(embed);
-        const mute = String(embed).indexOf("mute=1") >= 0 ? 1 : 0;
-        return "<!doctype html><html><head><meta charset=\"utf-8\">"
-            + "<meta name=\"referrer\" content=\"strict-origin-when-cross-origin\">"
-            + "<style>html,body,#player,iframe{margin:0;padding:0;width:100%;height:100%;border:0;background:#000;overflow:hidden}</style>"
-            + "</head><body><div id=\"player\"></div><script>"
-            + "var player=null;"
-            + "function pressPlay(){var b=document.querySelector('.ytp-large-play-button,.ytp-play-button'); if(b) b.click();}"
-            + "window.oluPlay=function(){ if(player&&player.playVideo) player.playVideo(); pressPlay(); };"
-            + "window.oluPause=function(){ if(player&&player.pauseVideo) player.pauseVideo(); };"
-            + "window.oluStop=function(){ if(player&&player.stopVideo) player.stopVideo(); };"
-            + "window.oluSkip=function(){ if(player&&player.getCurrentTime) player.seekTo(player.getCurrentTime()+10,true); };"
-            + "window.onYouTubeIframeAPIReady=function(){"
-            + "player=new YT.Player('player',{videoId:'" + id + "',width:'100%',height:'100%',"
-            + "playerVars:{autoplay:1,mute:" + mute + ",rel:0,playsinline:1,enablejsapi:1,controls:0,iv_load_policy:3,fs:0,origin:'https://olu.local'},"
-            + "events:{onReady:function(e){ if(" + mute + ") e.target.mute(); e.target.playVideo(); pressPlay(); }}});};"
-            + "var tag=document.createElement('script'); tag.src='https://www.youtube.com/iframe_api';"
-            + "document.head.appendChild(tag);"
-            + "</script></body></html>";
-    }
-
-    function showYoutube() {
-        // The hidden browser paints the picture. The desktop does not open YouTube.
-    }
-
-    function runVideoCommand(command) {
-        // Play, pause, skip, and stop are sent by the talk session to the hidden player.
-    }
-
-    onVideoStateChanged: {
-        if (root.youtubeVideo) {
-            if (!root.videoPath || root.videoState === "stopped")
-                runVideoCommand("stop");
-        } else if (!root.videoPath)
-            clip.stop();
-        else if (root.videoState === "playing")
-            clip.play();
-        else if (root.videoState === "paused")
-            clip.pause();
-        else if (root.videoState === "stopped")
-            clip.stop();
-        videoFrame.visible = root.videoPath.length > 0 && root.videoState !== "stopped";
-    }
-
-    onVideoPathChanged: {
-        root.playTries = 0;
-        if (!root.videoPath) {
-            clip.stop();
-            root.videoFullscreen = false;
-        } else if (root.youtubeVideo)
-            root.showYoutube();
-        videoFrame.visible = root.videoPath.length > 0 && root.videoState !== "stopped";
-    }
-
-    onYoutubeVideoChanged: if (root.youtubeVideo) root.showYoutube()
-
-    property int playTries: 0
-    Timer {
-        interval: 700
-        repeat: true
-        running: root.youtubeVideo && root.videoState === "playing" && root.playTries < 6
-        onTriggered: {
-            root.playTries += 1;
-            root.runVideoCommand("play");
-        }
-    }
+    // Video plays in its own mpv window. The talk window does not copy frames.
 
     Repeater {
         model: root.articles
