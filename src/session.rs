@@ -417,7 +417,7 @@ impl Session {
             Ok(_) => return self.photo_error("No photos in the folder."),
             Err(err) => return self.photo_error(&err.to_string()),
         };
-        match crate::grok::choose_photo_layout(&photos).and_then(|raw| parse_photos(&raw, &photos)) {
+        match place_last_photos(&photos) {
             Ok(items) => {
                 let mut inner = self.inner.lock().expect("session");
                 inner.view.mode = "listening".into();
@@ -992,6 +992,38 @@ fn parse_scene(raw: &str) -> anyhow::Result<Vec<crate::browse::SceneItem>> {
     Ok(scene)
 }
 
+fn local_photos_requested() -> bool {
+    std::env::var_os("OLU_LOCAL_PHOTOS").is_some()
+        || crate::paths::runtime_dir().join("local-photos").exists()
+}
+
+/// Place the last photos on the grid without asking Grok. Each photo stays large, and the stack stays offset.
+fn local_photo_layout(photos: &[String]) -> String {
+    // Start at column 2 or later so a tall photo stays clear of Olu without being shortened.
+    let cols = [2.0, 4.0, 3.0, 2.0, 4.0];
+    let mut items = Vec::new();
+    for (index, photo) in photos.iter().enumerate() {
+        let col = cols[index % cols.len()];
+        items.push(format!(
+            "{{\"kind\":\"image\",\"image\":{},\"col\":{col},\"row\":0,\"col_span\":{},\"row_span\":{}}}",
+            serde_json::to_string(photo).unwrap_or_else(|_| "\"\"".into()),
+            crate::grid::IMAGE_MIN_COLS,
+            crate::grid::IMAGE_MIN_ROWS
+        ));
+    }
+    format!("{{\"items\":[{}]}}", items.join(","))
+}
+
+fn place_last_photos(photos: &[String]) -> anyhow::Result<Vec<crate::browse::SceneItem>> {
+    if local_photos_requested() {
+        return parse_photos(&local_photo_layout(photos), photos);
+    }
+    match crate::grok::choose_photo_layout(photos).and_then(|raw| parse_photos(&raw, photos)) {
+        Ok(items) => Ok(items),
+        Err(_) => parse_photos(&local_photo_layout(photos), photos),
+    }
+}
+
 fn parse_photos(raw: &str, photos: &[String]) -> anyhow::Result<Vec<crate::browse::SceneItem>> {
     let _ = std::fs::write(crate::paths::runtime_dir().join("photos.json"), raw);
     let json = extract_json(raw)?;
@@ -1396,6 +1428,29 @@ mod tests {
             previous,
             "settings test left the microphone choice changed"
         );
+    }
+
+    #[test]
+    fn local_photo_stack_stays_large_and_offset() {
+        let photos = vec![
+            "/tmp/a.jpg".into(),
+            "/tmp/b.jpg".into(),
+            "/tmp/c.jpg".into(),
+            "/tmp/d.jpg".into(),
+            "/tmp/e.jpg".into(),
+        ];
+        let scene = super::parse_photos(&super::local_photo_layout(&photos), &photos)
+            .expect("local photo stack");
+        assert_eq!(scene.len(), 5);
+        let (min_w, min_h) = crate::grid::image_min_size();
+        let mut places = std::collections::HashSet::new();
+        for item in &scene {
+            assert!(item.width + 0.01 >= min_w, "photo was too narrow: {}", item.width);
+            assert!(item.height + 0.01 >= min_h, "photo was too short: {}", item.height);
+            assert!(crate::browse::piece_is_clear(item.x, item.y, item.width, item.height));
+            places.insert(format!("{:.3},{:.3}", item.x, item.y));
+        }
+        assert!(places.len() >= 3, "photo stack collapsed onto one place: {places:?}");
     }
 
     #[test]
