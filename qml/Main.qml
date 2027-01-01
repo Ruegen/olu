@@ -349,6 +349,16 @@ Window {
     property int omiReactionSeq: 0
     property string omiReaction: ""
 
+    function omiFace() {
+        const mode = root.talkMode || "idle"
+        // Waiting on a reply uses the thinking face. Speech has no kit face, so it stays idle.
+        if (mode === "speaking")
+            return "idle"
+        if (mode === "thinking" || mode === "working" || mode === "listening" || mode === "confused" || mode === "sudo" || mode === "idle")
+            return mode
+        return "idle"
+    }
+
     function pushOmiPlace() {
         if (!root.endpoint)
             return
@@ -359,7 +369,7 @@ Window {
             y: Math.round(root.omiY()),
             w: Math.round(root.omiWidth()),
             h: Math.round(root.omiHeight()),
-            mode: root.talkMode === "speaking" ? "idle" : root.talkMode,
+            mode: root.omiFace(),
             color: String(root.accentColor),
             visible: root.speakersReady && !root.assetFullscreen,
             reaction: root.omiReaction,
