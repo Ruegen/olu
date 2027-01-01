@@ -310,6 +310,8 @@ fn desktop() -> Result<()> {
     let _ = std::fs::write(paths::runtime_dir().join("desktop-pid"), std::process::id().to_string());
     remove_old_browser_profiles();
     grok::ensure_local();
+    let _ = std::fs::remove_file(paths::runtime_dir().join("speakers-ready"));
+    // HDMI has to be awake before Omi is shown. SpeakerHold waits for that sink event.
     let speakers = player::SpeakerHold::start().ok();
     let mut meter = Command::new(std::env::current_exe()?)
         .arg("meter")
@@ -988,6 +990,9 @@ fn handle_http(
         if let Some(id) = workspace::held() {
             view["last_slot"] = serde_json::json!(workspace::slot_of(id));
         }
+        view["speakers_ready"] = serde_json::json!(
+            paths::runtime_dir().join("speakers-ready").exists()
+        );
         (
             "200 OK",
             serde_json::to_string(&view).unwrap_or_else(|_| "{}".into()),

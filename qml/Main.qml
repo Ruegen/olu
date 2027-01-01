@@ -43,6 +43,7 @@ Window {
     property bool bouncing: false
     property bool micLive: false
     property bool micMissing: true
+    property bool speakersReady: false
     property real micLevel: 0
     property bool replyShown: false
     property real replyOpacity: 0
@@ -268,6 +269,7 @@ Window {
                 root.stateSeq = root.state.seq;
             if (root.state.last_slot)
                 root.lastSlot = root.state.last_slot;
+            root.speakersReady = root.state.speakers_ready === true;
             root.pushOmiPlace();
             if (root.state.reaction) {
                 root.omiReaction = root.state.reaction;
@@ -354,7 +356,7 @@ Window {
             h: Math.round(root.omiHeight()),
             mode: root.talkMode === "speaking" ? "idle" : root.talkMode,
             color: String(root.accentColor),
-            visible: !root.assetFullscreen,
+            visible: root.speakersReady && !root.assetFullscreen,
             reaction: root.omiReaction,
             reaction_seq: root.omiReactionSeq,
             bouncing: root.bouncing,

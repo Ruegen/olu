@@ -145,10 +145,11 @@ impl SpeakerHold {
     pub fn start() -> Result<Self> {
         let stop = Arc::new(AtomicBool::new(false));
         let child = Arc::new(std::sync::Mutex::new(None));
+        crate::mic::start_device_watch();
         spawn_silent_stream(&child)?;
+        wait_until_hdmi_ready(&child)?;
         let watch_stop = stop.clone();
         let watch_child = child.clone();
-        crate::mic::start_device_watch();
         let death_child = child.clone();
         let death_stop = stop.clone();
         std::thread::spawn(move || {
@@ -222,6 +223,46 @@ impl SpeakerHold {
             let _ = child.kill();
             let _ = child.wait();
         }
+    }
+}
+
+fn sink_suspended(target: &str) -> bool {
+    let state = pactl(&["list", "short", "sinks"]).unwrap_or_default();
+    state.lines().any(|line| line.contains(target) && line.contains("SUSPENDED"))
+}
+
+fn stream_alive(slot: &Arc<std::sync::Mutex<Option<std::process::Child>>>) -> bool {
+    let mut guard = slot.lock().expect("speaker hold");
+    match guard.as_mut() {
+        Some(proc) => proc.try_wait().ok().flatten().is_none(),
+        None => false,
+    }
+}
+
+/// Wake the HDMI sink and wait until PipeWire reports it is no longer asleep
+/// and the silent stream is running. The wait is the sink event, not a timer.
+pub fn wait_until_hdmi_ready(
+    slot: &Arc<std::sync::Mutex<Option<std::process::Child>>>,
+) -> Result<()> {
+    crate::mic::start_device_watch();
+    loop {
+        let seen = crate::mic::device_gen();
+        let target = desktop_sink();
+        if target.is_empty() {
+            anyhow::bail!("no speaker sink");
+        }
+        if sink_suspended(&target) || !stream_alive(slot) {
+            wake_sink(&target);
+            if !stream_alive(slot) {
+                spawn_silent_stream(slot)?;
+            }
+        }
+        if !sink_suspended(&target) && stream_alive(slot) {
+            let _ = std::fs::write(crate::paths::runtime_dir().join("speakers-ready"), "1");
+            crate::watch::bump_state();
+            return Ok(());
+        }
+        crate::mic::wait_device_change(seen);
     }
 }
 

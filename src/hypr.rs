@@ -146,6 +146,11 @@ fn read_events(stream: UnixStream) {
             guard.by_address.remove(&address);
             guard.opened.remove(&address);
             cv.notify_all();
+            // A fade wait is blocked on the asset folder. A closed window has to
+            // wake that wait, or close sits until the next file write.
+            let closed = crate::paths::runtime_dir().join("assets").join("window-closed");
+            let _ = std::fs::create_dir_all(closed.parent().unwrap_or(closed.as_path()));
+            let _ = std::fs::write(closed, address.as_bytes());
         }
         if line.starts_with("openwindow>>") || line.starts_with("windowtitlev2>>") {
             crate::float::on_window_open();
