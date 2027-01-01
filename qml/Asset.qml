@@ -139,6 +139,16 @@ Window {
             color: "#01000000"
         }
 
+        Rectangle {
+            id: photoPlate
+            visible: picture.visible
+            x: picture.x + (picture.width - picture.paintedWidth) / 2
+            y: picture.y + (picture.height - picture.paintedHeight) / 2
+            width: picture.paintedWidth > 0 ? picture.paintedWidth : picture.width
+            height: picture.paintedHeight > 0 ? picture.paintedHeight : picture.height
+            color: "#ff131918"
+        }
+
         Image {
             id: picture
             visible: !!(root.spec.image) && !root.videoKind && !root.plateKind

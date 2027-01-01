@@ -1094,7 +1094,9 @@ fn parse_scene(raw: &str) -> anyhow::Result<Vec<crate::browse::SceneItem>> {
                 item["kind"].as_str().unwrap_or(""),
                 item["image"].as_str().unwrap_or(""),
             );
-        let (x, y, width, height) = if media && media_count == 1 {
+        // A lone picture fills the open desktop. A chart that also has labels
+        // must keep its grid place, or the enlarged chart covers the labels.
+        let (x, y, width, height) = if media && media_count == 1 && items.len() == 1 {
             crate::browse::fill_media_rect(0)
         } else {
             sized_image_rect(item)
