@@ -127,20 +127,25 @@ Window {
         if (root.videoFullscreen) {
             return { x: 0, y: 0, w: root.width, h: root.height };
         }
-        // Fill the desktop. Keep the top marks, the corner icon, and the shadow clear.
-        const aspect = root.youtubeVideo
-            ? 16 / 9
-            : ((clip.implicitWidth > 1 && clip.implicitHeight > 1)
-                ? clip.implicitWidth / clip.implicitHeight
-                : 16 / 9);
-        const edge = 8;
-        const top = 28;
+        // Fill the open desktop. Keep the top marks, Olu, and the shadow clear.
+        const edge = 4;
+        const top = 26;
         const right = root.width - edge - root.shadowPadRight;
         const screenBottom = root.height - edge - root.shadowPadBottom;
         const oluRight = omi.x + omi.width + root.oluGap;
-        const oluTop = omi.y - root.oluGap - root.shadowPadBottom;
-        const above = fitAspect(edge, top, right - edge, Math.max(1, oluTop - top), aspect);
-        const beside = fitAspect(oluRight, top, Math.max(1, right - oluRight), Math.max(1, screenBottom - top), aspect);
+        const oluTop = omi.y - root.oluGap;
+        const above = {
+            x: edge,
+            y: top,
+            w: Math.max(1, right - edge),
+            h: Math.max(1, oluTop - top)
+        };
+        const beside = {
+            x: Math.round(oluRight),
+            y: top,
+            w: Math.max(1, right - oluRight),
+            h: Math.max(1, screenBottom - top)
+        };
         return (beside.w * beside.h >= above.w * above.h) ? beside : above;
     }
 
@@ -829,7 +834,7 @@ Window {
 
     Item {
         id: micSignal
-        visible: root.micLive
+        visible: root.micLive && !root.assetFullscreen
         anchors.top: parent.top
         anchors.right: parent.right
         anchors.margins: 28
@@ -856,7 +861,7 @@ Window {
 
     Item {
         id: micBadge
-        visible: root.micMissing
+        visible: root.micMissing && !root.assetFullscreen
         anchors.top: parent.top
         anchors.right: parent.right
         anchors.margins: 28
