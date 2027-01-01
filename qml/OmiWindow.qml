@@ -5,7 +5,7 @@ import "../examples/qml"
 Window {
     id: root
     visible: true
-    opacity: (peeking || entered) && place.visible !== false ? 1 : 0
+    opacity: place.visible === false ? 0 : 1
     title: "olu-omi"
     color: "transparent"
     flags: Qt.FramelessWindowHint | Qt.WindowDoesNotAcceptFocus | Qt.WindowTransparentForInput
@@ -33,12 +33,6 @@ Window {
     property int placeSeq: 0
     property string endpoint: ""
     property string runtimeDir: ""
-    property bool entranceStarted: false
-    property bool peeking: false
-    property bool entered: false
-    // The kit peek lasts one 4.5 s cycle. The short wait before it lets the empty desktop be seen.
-    readonly property int peekDelayMs: 700
-    readonly property int peekCycleMs: 4500
 
     function showIfReady() {
         const xhr = new XMLHttpRequest()
@@ -47,7 +41,9 @@ Window {
                 return
             if (xhr.responseText && xhr.responseText.trim() === "1") {
                 root.place = Object.assign({}, root.place, { visible: true })
-                root.beginEntrance()
+                root.opacity = 1
+                root.pop = 1
+                popIn.start()
             } else {
                 readyRetry.restart()
             }
@@ -73,36 +69,11 @@ Window {
     }
 
     function faceMode() {
-        if (root.peeking)
-            return "peek"
         const mode = root.place.mode || "idle"
         // The kit has no speaking face. Speech keeps the calm idle face.
         if (mode === "speaking")
             return "idle"
         return mode
-    }
-
-    function beginEntrance() {
-        if (root.entered || root.peeking || peekDelay.running)
-            return
-        root.entranceStarted = true
-        peekDelay.start()
-    }
-
-    function showPeek() {
-        if (root.place.visible === false)
-            return
-        root.peeking = true
-        root.visible = true
-        root.opacity = 1
-        root.pop = 1
-        peekCycle.start()
-    }
-
-    function finishEntrance() {
-        root.peeking = false
-        root.entered = true
-        root.pop = 1
     }
 
     function applyPlace(next) {
@@ -113,22 +84,15 @@ Window {
         const wasVisible = root.place.visible !== false && root.visible
         root.place = next
         if (next.visible !== false) {
-            if (!root.entered && !root.peeking) {
-                root.beginEntrance()
-            } else if (root.entered) {
-                root.visible = true
-                root.opacity = 1
-                if (!wasVisible) {
-                    root.pop = 0
-                    popIn.start()
-                } else {
-                    root.pop = 1
-                }
+            root.visible = true
+            root.opacity = 1
+            if (!wasVisible) {
+                root.pop = 0
+                popIn.start()
+            } else {
+                root.pop = 1
             }
-        } else if (wasVisible || root.peeking) {
-            peekDelay.stop()
-            peekCycle.stop()
-            root.peeking = false
+        } else if (wasVisible) {
             popOut.start()
         }
         if (next.w)
@@ -197,20 +161,6 @@ Window {
         }
         root.showIfReady()
         root.readEndpoint()
-    }
-
-    Timer {
-        id: peekDelay
-        interval: root.peekDelayMs
-        repeat: false
-        onTriggered: root.showPeek()
-    }
-
-    Timer {
-        id: peekCycle
-        interval: root.peekCycleMs
-        repeat: false
-        onTriggered: root.finishEntrance()
     }
 
     Timer {

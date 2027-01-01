@@ -621,7 +621,11 @@ fn listen_once(
                     &format!("level {:.3}", mic::chunk_level(&chunk)),
                 );
             }
-            last_voice = Instant::now();
+            // Room noise can stay above this level. Once words are recognized,
+            // only newer recognition may keep the turn open.
+            if turn.trim().is_empty() {
+                last_voice = Instant::now();
+            }
             heard_voice = true;
             session.set_mode("listening");
         }
