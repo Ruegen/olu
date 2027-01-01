@@ -12,7 +12,7 @@ Omi sits on the talk screen and shows whether Olu is listening, thinking, or spe
 
 You do not press Enter. Say stop to interrupt a reply. Say clear to close what is on the screen and return to the empty talk desktop.
 
-When you ask to see something, Olu opens it in a floating window over the talk desktop: photos, a diagram, a video, or a YouTube picture. The windows have no title bar and no border. Say next to bring the next photo forward. Olu stays visible in the corner unless you ask for fullscreen.
+When you ask to see something, Olu opens it in a floating window over the talk desktop: photos, a diagram, a chart, or a video. The video plays in its own window. The windows have no title bar and no border. Say next to bring the next photo forward. Olu stays visible in the corner unless you ask for fullscreen.
 
 Super+Alt+M opens the talk desktop. Super plus the last desktop number does the same.
 
