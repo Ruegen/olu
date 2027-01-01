@@ -346,52 +346,15 @@ fn dump_dom(url: &str) -> Result<String> {
         .args(["-fsSL", "--max-time", "12", url])
         .stdin(Stdio::null())
         .output();
-    if let Ok(out) = fetched {
-        if out.status.success() {
-            let html = String::from_utf8_lossy(&out.stdout).into_owned();
-            if html.len() > 400 {
-                return Ok(html);
-            }
-        }
+    let out = fetched.context("fetch the page")?;
+    if !out.status.success() {
+        bail!("The page could not be fetched.");
     }
-    let profile = crate::paths::runtime_dir().join("chromium-headless");
-    std::fs::create_dir_all(&profile)?;
-    let dump = crate::paths::runtime_dir().join("browse-dom.html");
-    let log = std::fs::File::create(&dump).context("create headless dump")?;
-    let mut child = Command::new("chromium")
-        .args([
-            "--headless=new",
-            "--disable-gpu",
-            "--no-first-run",
-            "--no-default-browser-check",
-            "--disable-extensions",
-            "--virtual-time-budget=12000",
-            &format!("--user-agent={USER_AGENT}"),
-            &format!("--user-data-dir={}", profile.display()),
-            "--dump-dom",
-            url,
-        ])
-        .stdin(Stdio::null())
-        .stdout(Stdio::from(log))
-        .stderr(Stdio::null())
-        .spawn()
-        .context("start headless chromium")?;
-    let started = Instant::now();
-    loop {
-        if let Some(status) = child.try_wait()? {
-            let html = std::fs::read_to_string(&dump).unwrap_or_default();
-            if !status.success() && html.trim().is_empty() {
-                bail!("Headless browser failed for {url}");
-            }
-            return Ok(html);
-        }
-        if started.elapsed() > Duration::from_secs(25) {
-            let _ = child.kill();
-            let _ = child.wait();
-            bail!("Headless browser timed out for {url}");
-        }
-        std::thread::sleep(Duration::from_millis(50));
+    let html = String::from_utf8_lossy(&out.stdout).into_owned();
+    if html.trim().is_empty() {
+        bail!("The page was empty.");
     }
+    Ok(html)
 }
 
 fn access_denied(html: &str) -> bool {

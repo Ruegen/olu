@@ -240,9 +240,16 @@ fn prepare_library_path(lib: &Path) {
     parts.push("/opt/rocm/lib".into());
     // Native ROCm math libraries already present for the local voice stack.
     if let Some(home) = std::env::var_os("HOME") {
-        let torch = PathBuf::from(home).join(".local/share/aloud/venv-gpu/lib/python3.12/site-packages");
-        parts.push(torch.join("_rocm_sdk_libraries/lib").display().to_string());
-        parts.push(torch.join("_rocm_sdk_core/lib").display().to_string());
+        let lib_root = PathBuf::from(home).join(".local/share/aloud/venv-gpu/lib");
+        if let Ok(entries) = std::fs::read_dir(lib_root) {
+            for entry in entries.flatten() {
+                let site = entry.path().join("site-packages");
+                if site.is_dir() {
+                    parts.push(site.join("_rocm_sdk_libraries/lib").display().to_string());
+                    parts.push(site.join("_rocm_sdk_core/lib").display().to_string());
+                }
+            }
+        }
     }
     if let Ok(existing) = std::env::var("LD_LIBRARY_PATH") {
         if !existing.is_empty() {

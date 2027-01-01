@@ -62,15 +62,21 @@ pub fn close_address(address: &str) {
 }
 
 pub fn fade_out() {
-    let mut guard = STAGE.lock().expect("assets");
-    let Some(stage) = guard.as_mut() else {
-        return;
+    let windows: Vec<(String, std::path::PathBuf)> = {
+        let guard = STAGE.lock().expect("assets");
+        let Some(stage) = guard.as_ref() else {
+            return;
+        };
+        stage
+            .windows
+            .iter()
+            .map(|window| (window.address.clone(), window.spec.clone()))
+            .collect()
     };
-    for window in &stage.windows {
-        let _ = patch_spec(&window.spec, json!({"fade": "out"}));
-        fade_address(&window.address, true);
+    for (address, spec) in windows {
+        let _ = patch_spec(&spec, json!({"fade": "out"}));
+        fade_address(&address, true);
     }
-    thread::sleep(Duration::from_millis(380));
 }
 
 pub fn close_all() {
@@ -90,6 +96,17 @@ pub fn close_all() {
         let _ = std::fs::remove_file(&window.spec);
     }
     let _ = std::fs::remove_dir_all(asset_dir());
+}
+
+fn abandon(mut windows: Vec<AssetWin>) {
+    for window in windows.drain(..) {
+        if !window.address.is_empty() {
+            close_address(&window.address);
+        }
+        let mut child = window.child;
+        let _ = child.kill();
+        let _ = child.wait();
+    }
 }
 
 fn desktop_live() -> bool {
@@ -125,7 +142,13 @@ pub fn show_scene(items: &[crate::browse::SceneItem]) -> Result<()> {
         let mut spec = spec;
         spec["width"] = json!(rect.2);
         spec["height"] = json!(rect.3);
-        windows.push(spawn_qml(index, spec, rect, photo)?);
+        match spawn_qml(index, spec, rect, photo) {
+            Ok(window) => windows.push(window),
+            Err(err) => {
+                abandon(windows);
+                return Err(err);
+            }
+        }
     }
     let mut order: Vec<(i32, String)> = items
         .iter()
@@ -169,7 +192,13 @@ pub fn show_articles(cards: &[crate::browse::Article]) -> Result<()> {
         let mut spec = spec;
         spec["width"] = json!(rect.2);
         spec["height"] = json!(rect.3);
-        windows.push(spawn_qml(index, spec, rect, false)?);
+        match spawn_qml(index, spec, rect, false) {
+            Ok(window) => windows.push(window),
+            Err(err) => {
+                abandon(windows);
+                return Err(err);
+            }
+        }
     }
     store(windows, 0);
     raise_all();
@@ -329,7 +358,7 @@ fn spawn_qml(index: usize, spec: Value, rect: (i32, i32, i32, i32), photo: bool)
         let _ = child.wait();
         return Err(err);
     }
-    fade_address(&address, false);
+    fade_spec(&address, &spec_path, false);
     keep_olu_focus();
     Ok(AssetWin {
         spec: spec_path,
@@ -390,7 +419,10 @@ fn set_workspace_rules(workspace: i64) {
     let _ = eval(
         "hl.window_rule({ name = \"olu-talk-workspace\", enabled = false }); \
          hl.window_rule({ name = \"olu-omi-workspace\", enabled = false }); \
-         hl.window_rule({ name = \"olu-asset-workspace\", enabled = false })",
+         hl.window_rule({ name = \"olu-asset-workspace\", enabled = false }); \
+         hl.window_rule({ name = \"olu-talk-initial\", enabled = false }); \
+         hl.window_rule({ name = \"olu-omi-initial\", enabled = false }); \
+         hl.window_rule({ name = \"olu-asset-initial\", enabled = false })",
     );
     let _ = eval(&format!(
         "hl.window_rule({{ name = \"olu-talk-workspace\", match = {{ title = \"^Olu$\" }}, workspace = \"{workspace} silent\" }})"
@@ -400,6 +432,16 @@ fn set_workspace_rules(workspace: i64) {
     ));
     let _ = eval(&format!(
         "hl.window_rule({{ name = \"olu-asset-workspace\", match = {{ title = \".*olu-asset.*\" }}, workspace = \"{workspace} silent\" }})"
+    ));
+    // Qt can map a window with the title still empty. The first title is already set at that point.
+    let _ = eval(&format!(
+        "hl.window_rule({{ name = \"olu-talk-initial\", match = {{ initial_title = \"^Olu$\" }}, workspace = \"{workspace} silent\" }})"
+    ));
+    let _ = eval(&format!(
+        "hl.window_rule({{ name = \"olu-omi-initial\", match = {{ initial_title = \"^olu-omi$\" }}, workspace = \"{workspace} silent\" }})"
+    ));
+    let _ = eval(&format!(
+        "hl.window_rule({{ name = \"olu-asset-initial\", match = {{ initial_title = \".*olu-asset.*\" }}, workspace = \"{workspace} silent\" }})"
     ));
 }
 
@@ -556,11 +598,28 @@ pub fn raise_all() {
 }
 
 pub fn fade_address(address: &str, out: bool) {
+    let spec = spec_for(address);
+    fade_spec(address, spec.as_deref().unwrap_or(std::path::Path::new("")), out);
+}
+
+fn fade_spec(address: &str, spec: &std::path::Path, out: bool) {
     if address.is_empty() {
         return;
     }
+    let spec = if spec.as_os_str().is_empty() {
+        None
+    } else {
+        Some(spec.to_path_buf())
+    };
+    if let Some(spec) = spec.as_ref() {
+        if out || !fade_done_path(spec).exists() {
+            if out {
+                let _ = std::fs::remove_file(fade_done_path(spec));
+            }
+            let _ = patch_spec(spec, json!({"fade": if out { "out" } else { "in" }}));
+        }
+    }
     // The opaque rule blocks opacity changes, so fade with the rule off.
-    // Hyprland's own fade animation draws the change. Speed 2.42 is 242 ms.
     set_opacity_lock(false);
     let opacity = if out { "0" } else { "1" };
     if !out {
@@ -575,7 +634,11 @@ pub fn fade_address(address: &str, out: bool) {
             "hl.dispatch(hl.dsp.window.set_prop({{ window = w, prop = \"opacity\", value = \"{opacity}\" }}));"
         ),
     );
-    thread::sleep(Duration::from_millis(260));
+    if let Some(spec) = spec.as_ref() {
+        if out || !fade_done_path(spec).exists() {
+            wait_for_fade(spec);
+        }
+    }
     if !out {
         keep_opaque(address);
     }
@@ -585,12 +648,75 @@ pub fn fade_address(address: &str, out: bool) {
     }
 }
 
+fn spec_for(address: &str) -> Option<std::path::PathBuf> {
+    let guard = STAGE.lock().expect("assets");
+    let stage = guard.as_ref()?;
+    stage
+        .windows
+        .iter()
+        .find(|window| window.address == address)
+        .map(|window| window.spec.clone())
+}
+
+fn fade_done_path(spec: &std::path::Path) -> std::path::PathBuf {
+    spec.with_extension("fade")
+}
+
+pub fn fade_done_file(name: &str) -> std::path::PathBuf {
+    asset_dir().join(format!("{name}.fade"))
+}
+
+fn wait_for_fade(spec: &std::path::Path) {
+    let done = fade_done_path(spec);
+    let dir = spec.parent().unwrap_or(spec);
+    let title = spec
+        .file_stem()
+        .and_then(|stem| stem.to_str())
+        .map(|stem| format!("{TITLE_PREFIX}{stem}"))
+        .unwrap_or_default();
+    while !done.exists() {
+        if !title.is_empty() && !window_title_open(&title) {
+            break;
+        }
+        let status = Command::new("inotifywait")
+            .args([
+                "-q",
+                "-t",
+                "2",
+                "-e",
+                "close_write,moved_to,create",
+                dir.to_str().unwrap_or(""),
+            ])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+        if status.is_err() {
+            break;
+        }
+    }
+}
+
+fn window_title_open(title: &str) -> bool {
+    let Ok(clients) = hypr_clients() else {
+        return false;
+    };
+    clients
+        .iter()
+        .any(|client| client["title"].as_str() == Some(title))
+}
+
 pub fn on_window_open() {
     // A newly opened asset can cover Omi. Raise Omi once for that open, not on a timer.
     raise_omi();
 }
 
 fn keep_olu_fullscreen() {
+    let here = crate::workspace::active_workspace().ok();
+    let last = talk_workspace();
+    if here != Some(last) {
+        return;
+    }
     let _ = eval(
         "local olu = hl.get_window(\"title:Olu\"); if olu then hl.dispatch(hl.dsp.window.fullscreen({ mode = \"fullscreen\", action = \"set\", window = olu })) end",
     );
@@ -617,7 +743,10 @@ pub fn clear_rules() {
          hl.window_rule({ name = \"olu-omi\", enabled = false }); \
          hl.window_rule({ name = \"olu-talk-workspace\", enabled = false }); \
          hl.window_rule({ name = \"olu-omi-workspace\", enabled = false }); \
-         hl.window_rule({ name = \"olu-asset-workspace\", enabled = false })",
+         hl.window_rule({ name = \"olu-asset-workspace\", enabled = false }); \
+         hl.window_rule({ name = \"olu-talk-initial\", enabled = false }); \
+         hl.window_rule({ name = \"olu-omi-initial\", enabled = false }); \
+         hl.window_rule({ name = \"olu-asset-initial\", enabled = false })",
     );
 }
 
@@ -640,19 +769,11 @@ pub fn follow_omi() {
     }
     let (ox, oy) = monitor_origin();
     let bouncing = place["bouncing"].as_bool() == Some(true);
-    let screen = crate::grid::current_screen();
-    let x = if bouncing { ox } else { ox + place["x"].as_i64().unwrap_or(0) as i32 };
-    let y = if bouncing { oy } else { oy + place["y"].as_i64().unwrap_or(0) as i32 };
-    let w = if bouncing {
-        screen.logical_w
-    } else {
-        place["w"].as_i64().unwrap_or(108).max(40) as i32
-    };
-    let h = if bouncing {
-        screen.logical_h
-    } else {
-        place["h"].as_i64().unwrap_or(108).max(40) as i32
-    };
+    let x = ox + place["x"].as_i64().unwrap_or(0) as i32;
+    let y = oy + place["y"].as_i64().unwrap_or(0) as i32;
+    let extra = if bouncing { 36 } else { 0 };
+    let w = place["w"].as_i64().unwrap_or(108).max(40) as i32 + extra;
+    let h = place["h"].as_i64().unwrap_or(108).max(40) as i32 + extra;
     let _ = eval(&format!(
         "local omi = hl.get_window(\"title:olu-omi\"); if omi then hl.dispatch(hl.dsp.window.resize({{ x = {w}, y = {h}, relative = false, window = omi }})); hl.dispatch(hl.dsp.window.move({{ x = {x}, y = {y}, relative = false, window = omi }})); hl.dispatch(hl.dsp.window.alter_zorder({{ mode = \"top\", window = omi }})); end"
     ));
