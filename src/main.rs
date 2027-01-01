@@ -514,6 +514,7 @@ fn listen(session: Shared, hear_tx: mpsc::Sender<HearJob>) {
             ),
         );
         if let Err(err) = listen_once(&session, &recognizer, &device, &speaking, &hear_tx, &known) {
+            session.set_recognizing(false);
             crate::interaction::write("listen-stopped", &err.to_string());
             if mic::device_gen() == seen {
                 crate::interaction::write(
@@ -554,6 +555,7 @@ fn listen_once(
     // A pause inside the sentence still keeps it open while recognition continues.
     const END_SILENCE: Duration = Duration::from_millis(700);
     session.set_mode("listening");
+    session.set_recognizing(false);
     loop {
         if mic::device_gen() != seen_devices {
             seen_devices = mic::device_gen();
@@ -633,6 +635,7 @@ fn listen_once(
                         .collect::<Vec<_>>()
                         .join(" ");
                     if !text.trim().is_empty() {
+                        session.set_recognizing(true);
                         crate::interaction::write("recognized-words", text.trim());
                         if !turn.is_empty() {
                             turn.push(' ');
@@ -652,6 +655,7 @@ fn listen_once(
                 }
                 tinyasr::Event::Partial { open, tail } => {
                     if !open.is_empty() || !tail.is_empty() {
+                        session.set_recognizing(true);
                         last_voice = Instant::now();
                         heard_voice = true;
                         let partial = open
@@ -678,6 +682,7 @@ fn listen_once(
             let text = turn.trim().to_string();
             turn.clear();
             heard_voice = false;
+            session.set_recognizing(false);
             asr = tinyasr::Session::new(&recognizer.models, &["en"], Default::default());
             if heard_own_voice(&text) || session.password_open() {
                 let reason = if session.password_open() {
