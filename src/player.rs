@@ -8,6 +8,7 @@ pub struct Player {
     stop: Arc<AtomicBool>,
     speaking: Arc<AtomicBool>,
     hold: Arc<AtomicBool>,
+    play_pid: Arc<std::sync::atomic::AtomicU32>,
 }
 
 impl Player {
@@ -16,6 +17,7 @@ impl Player {
             stop: Arc::new(AtomicBool::new(false)),
             speaking: Arc::new(AtomicBool::new(false)),
             hold: Arc::new(AtomicBool::new(false)),
+            play_pid: Arc::new(std::sync::atomic::AtomicU32::new(0)),
         }
     }
 
@@ -48,6 +50,12 @@ impl Player {
 
     pub fn cut(&self) {
         self.stop.store(true, Ordering::SeqCst);
+        let pid = self.play_pid.load(Ordering::SeqCst);
+        if pid > 1 {
+            let _ = std::process::Command::new("kill")
+                .args(["-TERM", &pid.to_string()])
+                .status();
+        }
     }
 
     pub fn play_with_progress(
@@ -102,26 +110,12 @@ impl Player {
                 &wav.display().to_string(),
             ])
             .spawn()?;
+        self.play_pid.store(child.id(), Ordering::SeqCst);
         mark_reply_started();
-        let started = Instant::now();
         on_progress(0.0);
-        loop {
-            if self.stop.load(Ordering::SeqCst) {
-                let _ = child.kill();
-                let _ = child.wait();
-                break;
-            }
-            if child.try_wait()?.is_some() {
-                break;
-            }
-            let progress = if duration <= 0.0 {
-                1.0
-            } else {
-                (started.elapsed().as_secs_f32() / duration).min(1.0)
-            };
-            on_progress(progress);
-            std::thread::sleep(Duration::from_millis(40));
-        }
+        let _ = duration;
+        let _ = child.wait();
+        self.play_pid.store(0, Ordering::SeqCst);
         on_progress(1.0);
         Ok(())
     }

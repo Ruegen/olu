@@ -43,6 +43,19 @@ impl Gate {
 static STATE: Gate = Gate::new();
 static ASSET: Gate = Gate::new();
 static OMI: Gate = Gate::new();
+static MIC: Gate = Gate::new();
+
+pub fn bump_mic() {
+    MIC.bump();
+}
+
+pub fn mic_seq() -> u64 {
+    MIC.current()
+}
+
+pub fn wait_mic(seen: u64) -> u64 {
+    MIC.wait_after(seen, Duration::from_secs(25))
+}
 
 pub fn bump_state() {
     STATE.bump();

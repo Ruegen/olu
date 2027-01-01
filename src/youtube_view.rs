@@ -55,6 +55,7 @@ pub fn show(source: &str, muted: bool, fullscreen: bool) -> Result<()> {
         "--force-window=yes".into(),
         "--really-quiet".into(),
         "--keepaspect=yes".into(),
+        "--hwdec=auto".into(),
         format!("--input-ipc-server={}", socket.display()),
         format!("--geometry={w}x{h}+{x}+{y}"),
     ];

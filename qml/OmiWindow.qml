@@ -7,7 +7,7 @@ Window {
     visible: place.visible !== false
     title: "olu-omi"
     color: "transparent"
-    flags: Qt.FramelessWindowHint | Qt.WindowDoesNotAcceptFocus
+    flags: Qt.FramelessWindowHint | Qt.WindowDoesNotAcceptFocus | Qt.WindowTransparentForInput
     width: place.w || 300
     height: place.h || 300
 
@@ -50,11 +50,16 @@ Window {
 
     function applyPlace(next) {
         root.place = next
-        if (next.w)
-            root.width = next.w
-        if (next.h)
-            root.height = next.h
         root.visible = next.visible !== false
+        if (next.bouncing) {
+            root.width = next.screen_w || Screen.width
+            root.height = next.screen_h || Screen.height
+        } else {
+            if (next.w)
+                root.width = next.w
+            if (next.h)
+                root.height = next.h
+        }
         if (next.reaction && next.reaction_seq && next.reaction_seq !== root.seenReaction) {
             root.seenReaction = next.reaction_seq
             omi.react(next.reaction)
@@ -73,27 +78,11 @@ Window {
         running: root.place.bouncing === true
         repeat: true
         onTriggered: {
+            const face = root.place.w || 108
             root.bounceX += root.bounceDx
             root.bounceY += root.bounceDy
-            const screenW = Screen.width
-            const screenH = Screen.height
-            if (root.bounceX < 0 || root.bounceX + root.width > screenW) root.bounceDx *= -1
-            if (root.bounceY < 0 || root.bounceY + root.height > screenH) root.bounceDy *= -1
-            if (!root.endpoint) return
-            const xhr = new XMLHttpRequest()
-            xhr.open("POST", root.endpoint + "/omi-place")
-            xhr.send(JSON.stringify({
-                x: Math.round(root.bounceX),
-                y: Math.round(root.bounceY),
-                w: Math.round(root.width),
-                h: Math.round(root.height),
-                mode: root.place.mode,
-                color: root.place.color,
-                visible: true,
-                reaction: root.place.reaction,
-                reaction_seq: root.place.reaction_seq,
-                bouncing: true
-            }))
+            if (root.bounceX < 0 || root.bounceX + face > root.width) root.bounceDx *= -1
+            if (root.bounceY < 0 || root.bounceY + face > root.height) root.bounceDy *= -1
         }
     }
 
@@ -139,7 +128,10 @@ Window {
 
     Omi {
         id: omi
-        anchors.fill: parent
+        width: root.place.w || 108
+        height: root.place.h || 108
+        x: root.place.bouncing ? root.bounceX : 0
+        y: root.place.bouncing ? root.bounceY : 0
         color: root.place.color || "#d6b779"
         mode: root.place.mode || "idle"
     }

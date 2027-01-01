@@ -342,6 +342,18 @@ fn page_url(request: &str) -> String {
 }
 
 fn dump_dom(url: &str) -> Result<String> {
+    let fetched = Command::new("curl")
+        .args(["-fsSL", "--max-time", "12", url])
+        .stdin(Stdio::null())
+        .output();
+    if let Ok(out) = fetched {
+        if out.status.success() {
+            let html = String::from_utf8_lossy(&out.stdout).into_owned();
+            if html.len() > 400 {
+                return Ok(html);
+            }
+        }
+    }
     let profile = crate::paths::runtime_dir().join("chromium-headless");
     std::fs::create_dir_all(&profile)?;
     let dump = crate::paths::runtime_dir().join("browse-dom.html");
