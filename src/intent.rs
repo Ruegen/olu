@@ -10,6 +10,9 @@ pub enum Intent {
     Email,
     Browse(String),
     Scene(String),
+    Video,
+    Pause,
+    Resume,
     Password,
     Code,
     Talk(String),
@@ -18,7 +21,11 @@ pub enum Intent {
 pub fn parse(text: &str) -> Intent {
     let cleaned = normalize(text);
     match cleaned.as_str() {
-        "stop" | "olu stop" | "please stop" => Intent::Stop,
+        "stop" | "olu stop" | "please stop" | "stop playback" | "stop the video" | "stop video" => {
+            Intent::Stop
+        }
+        "pause" | "pause playback" | "pause the video" | "pause video" => Intent::Pause,
+        "resume" | "continue" | "play" | "resume playback" | "play the video" => Intent::Resume,
         "clear" | "olu clear" | "please clear" => Intent::Clear,
         "close" | "olu close" | "please close" => Intent::Close,
         "hotkeys" | "olu hotkeys" | "what are the hotkeys" | "show hotkeys" => Intent::Hotkeys,
@@ -29,6 +36,7 @@ pub fn parse(text: &str) -> Intent {
         "email" | "read email" | "check email" => Intent::Email,
         "sudo" | "password" => Intent::Password,
         "code" | "coding" => Intent::Code,
+        other if wants_video(other) => Intent::Video,
         other if wants_display(other) => Intent::Scene(text.trim().to_string()),
         other if other.starts_with("browse ") || crate::browse::wants_collection(other) => {
             Intent::Browse(text.trim().to_string())
@@ -38,6 +46,15 @@ pub fn parse(text: &str) -> Intent {
         }
         _ => Intent::Talk(text.trim().to_string()),
     }
+}
+
+fn wants_video(text: &str) -> bool {
+    let lower = text.to_ascii_lowercase();
+    lower.contains("video")
+        && (lower.contains("play")
+            || lower.contains("show")
+            || lower.contains("pull")
+            || lower.contains("watch"))
 }
 
 /// A request to put something on the playground. The subject is not limited.
@@ -71,6 +88,9 @@ mod tests {
     #[test]
     fn stop_and_clear_are_commands() {
         assert_eq!(parse("Stop."), Intent::Stop);
+        assert_eq!(parse("pause"), Intent::Pause);
+        assert_eq!(parse("stop playback"), Intent::Stop);
+        assert_eq!(parse("play a video"), Intent::Video);
         assert_eq!(parse(" clear "), Intent::Clear);
         assert_eq!(parse("close"), Intent::Close);
         assert!(matches!(parse("tell me a joke"), Intent::Talk(_)));
