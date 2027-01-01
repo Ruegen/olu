@@ -285,7 +285,6 @@ Window {
     // Copy of the top-left desktop switch icons. The real bar stays behind fullscreen.
     Row {
         id: desktopSwitch
-        visible: !root.articleMode
         z: 20
         x: 34
         y: 3
@@ -351,7 +350,7 @@ Window {
 
     Item {
         id: micSignal
-        visible: root.micLive && !root.articleMode
+        visible: root.micLive
         anchors.top: parent.top
         anchors.right: parent.right
         anchors.margins: 28
@@ -378,7 +377,7 @@ Window {
 
     Item {
         id: micBadge
-        visible: root.micMissing && !root.articleMode
+        visible: root.micMissing
         anchors.top: parent.top
         anchors.right: parent.right
         anchors.margins: 28
