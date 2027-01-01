@@ -406,6 +406,7 @@ fn meter_once(
     monitor_tx: &SyncSender<Vec<u8>>,
 ) -> Result<()> {
     let mut child = start(device)?;
+    let mut monitor_sink = speaker_monitor();
     let mut monitor = start_monitor().ok();
     let mut mix = crate::playback::Mix::new();
     let mut seen = device_gen();
@@ -422,6 +423,15 @@ fn meter_once(
                     let _ = monitor.wait();
                 }
                 return Ok(());
+            }
+            let next_monitor = speaker_monitor();
+            if next_monitor != monitor_sink {
+                if let Some(old) = monitor.as_mut() {
+                    let _ = old.kill();
+                    let _ = old.wait();
+                }
+                monitor_sink = next_monitor;
+                monitor = start_monitor().ok();
             }
         }
         // 30 ms frames keep the bars in time with speech, including while Olu is busy.
@@ -440,12 +450,12 @@ fn meter_once(
         let played = match monitor.as_mut() {
             Some(monitor_child) => match read_chunk(monitor_child, 480) {
                 Ok(played) => played,
-                Err(err) => {
-                    let _ = child.kill();
-                    let _ = child.wait();
+                Err(_) => {
                     let _ = monitor_child.kill();
                     let _ = monitor_child.wait();
-                    return Err(err);
+                    monitor = start_monitor().ok();
+                    monitor_sink = speaker_monitor();
+                    vec![0.0; 480]
                 }
             },
             None => vec![0.0; 480],
