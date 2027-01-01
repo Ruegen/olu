@@ -160,6 +160,8 @@ pub fn choose_scene(request: &str) -> Result<String> {
          - Keep every piece fully on the screen. Nothing may cover or clip Omi.\n\
          - The playground is not limited to articles, diagrams, or weather. Show whatever the request needs.\n\
          - You may use any kind name. Include text, an image path, or a shape when that helps.\n\
+         - A written piece, such as a letter, note, or other document, can be shown as a readable text window. Write the document text into the text field. Choose a layout that is easy to read. There is no fixed letter template.\n\
+         - If the request asks for a picture in that document, put the image path or picture on the same item, or beside the text. Keep the page balanced, with the picture and the words both fully visible.\n\
          - Motion on the Olu desktop is none, drift, pulse, rise, or spin. Use drift, pulse, rise, or spin on a chart mark or diagram piece when movement helps. Leave ordinary text still.\n\
          - Small marks are allowed, down to about 0.02 of the screen, as long as each item stays inside the play area.\n\
          - A picture, diagram, or other media piece should fill the open desktop. Leave only the top marks, the Olu icon, and the drop shadow. Do not leave a wide empty margin around the asset.\n\

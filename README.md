@@ -14,7 +14,7 @@ You speak, and the reply is spoken with the Heart voice. Speech is recognized on
 
 You do not press Enter. Say stop to interrupt a reply. Say clear to close what is on the screen and return to the empty talk desktop.
 
-When you ask to see something, Olu opens it in a floating window over the talk desktop: photos, a diagram, a chart, or a video. The video plays in its own window. The windows have no title bar and no border. Say next to bring the next photo forward.
+When you ask to see something, Olu opens it in a floating window over the talk desktop: photos, a diagram, a chart, a video, or a written piece such as a letter. The video plays in its own window. The windows have no title bar and no border. Say next to bring the next photo forward. A written page can also hold a picture when that belongs with the words. The layout is chosen for the request, not from a fixed template.
 
 Text is spaced so it can be read. A chart or diagram may overlap other pieces, including labels and marks drawn on it. Those marks can drift, pulse, rise, or spin when the movement helps the diagram. Omi stays in its own window above those pieces, in the corner, unless you ask for fullscreen.
 

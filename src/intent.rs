@@ -46,7 +46,7 @@ pub fn parse(text: &str) -> Intent {
         "sudo" | "password" => Intent::Password,
         "code" | "coding" => Intent::Code,
         other if wants_fullscreen(other) => Intent::Fullscreen,
-        other if wants_photos(other) => Intent::Photos,
+        other if wants_photos(other) && !wants_written_piece(other) => Intent::Photos,
         other if wants_video(other) => Intent::Video(text.trim().to_string()),
         other if wants_display(other) => Intent::Scene(text.trim().to_string()),
         other if other.starts_with("browse ") || crate::browse::wants_collection(other) => {
@@ -69,6 +69,14 @@ fn wants_photos(text: &str) -> bool {
     lower.contains("photo") || lower.contains("picture")
 }
 
+fn wants_written_piece(text: &str) -> bool {
+    let lower = text.to_ascii_lowercase();
+    lower.contains("create")
+        || lower.contains("write")
+        || lower.contains("document")
+        || lower.contains("draft")
+}
+
 fn wants_video(text: &str) -> bool {
     let lower = text.to_ascii_lowercase();
     (lower.contains("video")
@@ -89,7 +97,7 @@ fn wants_display(text: &str) -> bool {
     let lower = text.to_ascii_lowercase();
     let words: Vec<&str> = lower.split_whitespace().collect();
     let starts = words.first().copied().unwrap_or("");
-    matches!(starts, "show" | "display" | "draw" | "paint")
+    matches!(starts, "show" | "display" | "draw" | "paint" | "write" | "draft" | "compose")
         || lower.starts_with("put ")
         || lower.contains(" on the screen")
         || lower.contains(" on screen")
@@ -97,6 +105,9 @@ fn wants_display(text: &str) -> bool {
         || lower.contains("forecast")
         || lower.contains("diagram")
         || lower.contains("chart")
+        || lower.contains("create")
+        || lower.contains("write ")
+        || lower.contains("document")
 }
 
 fn normalize(text: &str) -> String {
@@ -152,6 +163,14 @@ mod tests {
         ));
         assert!(matches!(
             parse("make a diagram of rainfall"),
+            Intent::Scene(_)
+        ));
+        assert!(matches!(
+            parse("hey I want you to create me a letter"),
+            Intent::Scene(_)
+        ));
+        assert!(matches!(
+            parse("create me a letter and put this photo in the document"),
             Intent::Scene(_)
         ));
         assert!(matches!(parse("tell me a joke"), Intent::Talk(_)));

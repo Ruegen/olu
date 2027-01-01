@@ -1077,16 +1077,6 @@ fn parse_scene(raw: &str) -> anyhow::Result<Vec<crate::browse::SceneItem>> {
     if items.is_empty() {
         anyhow::bail!("Grok chose an empty display.");
     }
-    let media_count = items
-        .iter()
-        .filter(|item| {
-            item_is_image(item)
-                || crate::browse::piece_is_media(
-                    item["kind"].as_str().unwrap_or(""),
-                    item["image"].as_str().unwrap_or(""),
-                )
-        })
-        .count();
     let mut scene = Vec::new();
     for item in items {
         let media = item_is_image(item)
@@ -1096,7 +1086,8 @@ fn parse_scene(raw: &str) -> anyhow::Result<Vec<crate::browse::SceneItem>> {
             );
         // A lone picture fills the open desktop. A chart that also has labels
         // must keep its grid place, or the enlarged chart covers the labels.
-        let (x, y, width, height) = if media && media_count == 1 && items.len() == 1 {
+        let written = !item["text"].as_str().unwrap_or("").trim().is_empty();
+        let (x, y, width, height) = if items.len() == 1 && (media || written) {
             crate::browse::fill_media_rect(0)
         } else {
             sized_image_rect(item)
@@ -1107,7 +1098,10 @@ fn parse_scene(raw: &str) -> anyhow::Result<Vec<crate::browse::SceneItem>> {
         let shape = item["shape"].as_str().unwrap_or("").to_string();
         let image = scene_image(item["image"].as_str().unwrap_or(""), scene.len());
         check_scene_item(x, y, width, height, &kind, &text, &image, &shape, &scene)?;
-        if item_is_image(item) && !crate::browse::piece_is_chart_image(&kind, &image) {
+        if item_is_image(item)
+            && !crate::browse::piece_is_chart_image(&kind, &image)
+            && item["text"].as_str().unwrap_or("").trim().is_empty()
+        {
             check_image_size(width, height)?;
         }
         let z = if crate::browse::piece_is_chart_image(&kind, &image) {
@@ -1126,6 +1120,7 @@ fn parse_scene(raw: &str) -> anyhow::Result<Vec<crate::browse::SceneItem>> {
             image,
             shape,
             motion: crate::browse::known_motion(item["motion"].as_str().unwrap_or("none")).to_string(),
+            image_side: item["image_side"].as_str().unwrap_or("left").to_string(),
             x,
             y,
             width,
@@ -1204,6 +1199,7 @@ fn parse_photos(raw: &str, photos: &[String]) -> anyhow::Result<Vec<crate::brows
             image,
             shape: String::new(),
             motion: String::new(),
+            image_side: String::new(),
             x,
             y,
             width,

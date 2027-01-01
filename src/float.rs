@@ -94,10 +94,12 @@ pub fn show_scene(items: &[crate::browse::SceneItem]) -> Result<()> {
             "shape": item.shape,
             "media": item.media,
             "motion": item.motion,
+            "image_side": item.image_side,
             "foreground": theme.foreground,
             "accent": theme.accent,
             "font": theme.font,
             "background": theme.background,
+            "panel": theme.panel,
             "fade": "in"
         });
         let rect = content_rect(item.x, item.y, item.width, item.height, item.media || photo);
@@ -134,11 +136,13 @@ pub fn show_articles(cards: &[crate::browse::Article]) -> Result<()> {
             "kind": "article",
             "text": card.text,
             "image": card.image,
+            "image_side": card.image_side,
             "media": !card.image.is_empty(),
             "foreground": theme.foreground,
             "accent": theme.accent,
             "font": theme.font,
             "background": theme.background,
+            "panel": theme.panel,
             "fade": "in"
         });
         let height = 0.28;
