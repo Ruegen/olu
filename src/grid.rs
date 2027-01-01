@@ -100,7 +100,11 @@ pub fn tool_json() -> String {
             "a diagram may be an imported SVG file; theme colors are optional for that diagram, not a hard rule",
             "every piece stays fully on the screen; nothing may cover or clip Olu",
             "photos may overlap each other, but each photo stays fully visible and clear of Olu",
-            "leave the lower-left corner empty: Olu sits there and must stay fully visible"
+            "leave the lower-left corner empty: Olu sits there and must stay fully visible",
+            "each asset is a floating Hyprland window over the talk desktop",
+            "place and resize with col, row, col_span, and row_span; the window follows at once",
+            "windows have no title bar and no border; the desktop adds a soft drop shadow with light from the left",
+            "fade in and fade out are automatic; next carousels photos"
         ]
     });
     let text = body.to_string();
@@ -177,7 +181,8 @@ pub fn describe() -> String {
          Column 0, row 0 is the top-left cell of the play area.\n\
          Place with col, row, col_span, and row_span. Leave a gutter inside each span.\n\
          Keep the lower-left corner free for Olu: columns 0-1 and rows 6-7. Every piece must stay fully on the screen. Nothing may cover or clip Olu.\n\
-         Images and pictures should fill the open play area so they can be read without squinting. On this screen, a clear image is at least 8 columns by 6 rows. Prefer about 10 columns by 6 rows. Do not leave a wide empty margin around a small stack. Every photo or picture must stay fully visible and clear of Olu.\n",
+         Images and pictures should fill the open play area so they can be read without squinting. On this screen, a clear image is at least 8 columns by 6 rows. Prefer about 10 columns by 6 rows. Do not leave a wide empty margin around a small stack. Every photo or picture must stay fully visible and clear of Olu.\n\
+         Each asset is a floating window on the talk desktop. Place it with col, row, col_span, and row_span, and resize it the same way. The window has no title bar and no border. Fade is automatic. Next carousels photos. Olu stays fully visible unless fullscreen was asked.\n",
         monitor = screen.monitor,
         pw = screen.physical_w,
         ph = screen.physical_h,

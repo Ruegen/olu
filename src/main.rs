@@ -18,6 +18,7 @@ mod player;
 mod session;
 mod theme;
 mod tts;
+mod float;
 mod video;
 mod workspace;
 mod youtube_view;
@@ -234,6 +235,8 @@ fn desktop() -> Result<()> {
     let runtime = paths::runtime_dir();
     std::fs::create_dir_all(&runtime)?;
     std::fs::write(runtime.join("endpoint"), format!("http://127.0.0.1:{port}"))?;
+    std::fs::write(runtime.join("desktop-live"), "1")?;
+    float::install_rules();
     let (hear_tx, hear_rx) = mpsc::channel::<HearJob>();
     let reply_session = session.clone();
     thread::spawn(move || reply_loop(reply_session, hear_rx));
@@ -273,6 +276,9 @@ fn desktop() -> Result<()> {
         .stdin(Stdio::null())
         .spawn()?;
     let _ = child.wait();
+    crate::youtube_view::stop();
+    crate::float::clear();
+    let _ = std::fs::remove_file(paths::runtime_dir().join("desktop-live"));
     let _ = meter.kill();
     let _ = meter.wait();
     if let Some(hold) = speakers.as_ref() {

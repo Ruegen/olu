@@ -392,7 +392,7 @@ Window {
         y: fitted.y
         width: fitted.w
         height: fitted.h
-        visible: root.videoPath.length > 0 && root.videoState !== "stopped"
+        visible: false
         color: "transparent"
         border.width: 0
 
@@ -541,9 +541,9 @@ Window {
             height: root.assetFullscreen && index === 0 ? fitted.h : Math.min(contentHeight, fitted.h)
             x: fitted.x
             y: fitted.y
-            visible: !root.assetFullscreen || index === 0
+            visible: false
             clip: false
-            opacity: root.articleMode ? 1 : 0
+            opacity: 0
             Behavior on opacity { NumberAnimation { duration: 450; easing.type: Easing.Linear } }
 
             FontMetrics {
@@ -640,8 +640,8 @@ Window {
             readonly property bool media: root.pieceIsMedia(modelData)
             clip: !media
             z: root.assetFullscreen && front ? 20 : (modelData.z || 0)
-            visible: !root.assetFullscreen || front
-            opacity: root.articleMode ? 1 : 0
+            visible: false
+            opacity: 0
 
             readonly property bool hasShape: !!(modelData.shape)
             readonly property bool lineShape: modelData.shape === "line"
