@@ -4,17 +4,21 @@ Olu is a talk desktop for Omarchy. Switch to it and the ordinary desktop gives w
 
 ![Olu talk desktop with Omi in the center](docs/olu.png)
 
-## Why use it
+## What it does
 
-- One desktop is only for talking. The other desktops stay as they are.
-- Omi shows what the conversation is doing, using the mascot's own faces.
-- Speech stays on the computer. Local recognition turns speech into text, and that text goes to Grok.
-- You do not press Enter. Say stop to interrupt, and say clear to return to the empty talk screen.
-- Super+Alt+M opens the talk desktop. Super plus the last desktop number does the same.
+Olu uses the last workspace on the focused monitor. The other desktops stay as they are.
+
+Omi sits on the talk screen and shows whether Olu is listening, thinking, or speaking. Speech is recognized on this computer. The recognized text goes to Grok, and Grok's reply is spoken with the Heart voice.
+
+You do not press Enter. Say stop to interrupt a reply. Say clear to close what is on the screen and return to the empty talk desktop.
+
+When you ask to see something, Olu opens it in a floating window over the talk desktop: photos, a diagram, a video, or a YouTube picture. The windows have no title bar and no border. Say next to bring the next photo forward. Olu stays visible in the corner unless you ask for fullscreen.
+
+Super+Alt+M opens the talk desktop. Super plus the last desktop number does the same.
 
 ## Install
 
-Olu needs Rust, Qt 6 QML, Hyprland, Grok, and the local models under `~/.local/share/olu/models`.
+Olu needs Rust, Qt 6 QML, Hyprland, Grok, mpv, and the local models under `~/.local/share/olu/models`. YouTube playback also needs yt-dlp.
 
 ```bash
 cargo build --release
@@ -36,9 +40,9 @@ olu hear-wav fixtures/hello-heart.wav
 ## Tech
 
 - Rust for the conversation, local speech, Grok, and the Heart voice path
-- QML and Qt Quick for the talk screen and Omi
-- Hyprland for the last workspace and Super+Alt+M
-- No Python in this repository
+- QML and Qt Quick for the talk screen, Omi, and floating image and diagram windows
+- Hyprland for the last workspace, Super+Alt+M, and the floating windows
+- mpv for video and YouTube playback
 
 ## References
 
