@@ -222,12 +222,25 @@ fn reply_delay(path: &std::path::Path) -> Result<()> {
     Ok(())
 }
 
+fn remove_old_browser_profiles() {
+    let runtime = paths::runtime_dir();
+    for name in ["youtube-chrome", "chromium-headless", "browse-dom.html", "youtube-search.html"] {
+        let path = runtime.join(name);
+        if path.is_dir() {
+            let _ = std::fs::remove_dir_all(&path);
+        } else if path.is_file() {
+            let _ = std::fs::remove_file(&path);
+        }
+    }
+}
+
 fn desktop() -> Result<()> {
     let talk = std::env::var("OLU_WORKSPACE")
         .ok()
         .and_then(|value| value.parse().ok())
         .unwrap_or(workspace::last_workspace()?);
     workspace::focus(talk)?;
+    remove_old_browser_profiles();
     grok::ensure_local();
     let speakers = player::SpeakerHold::start().ok();
     let mut meter = Command::new(std::env::current_exe()?)
@@ -281,6 +294,8 @@ fn desktop() -> Result<()> {
     let root = paths::repo_root();
     let mut child = Command::new("qml6")
         .arg(root.join("qml/Main.qml"))
+        .arg("--")
+        .arg(paths::runtime_dir())
         .env("QML_XHR_ALLOW_FILE_READ", "1")
         .env("OLU_ROOT", root.display().to_string())
         .stdin(Stdio::null())
