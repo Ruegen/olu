@@ -108,6 +108,7 @@ pub fn show_scene(items: &[crate::browse::SceneItem]) -> Result<()> {
     store(windows, 0);
     raise_all();
     raise_photo(0);
+    keep_olu_focus();
     Ok(())
 }
 
@@ -140,6 +141,7 @@ pub fn show_articles(cards: &[crate::browse::Article]) -> Result<()> {
     }
     store(windows, 0);
     raise_all();
+    keep_olu_focus();
     Ok(())
 }
 
@@ -274,6 +276,7 @@ fn spawn_qml(index: usize, spec: Value, rect: (i32, i32, i32, i32), photo: bool)
     thread::sleep(Duration::from_millis(80));
     place(&address, rect.0, rect.1, rect.2, rect.3)?;
     fade_address(&address, false);
+    keep_olu_focus();
     Ok(AssetWin {
         spec: spec_path,
         child,
@@ -290,14 +293,16 @@ pub fn wait_for_pid(pid: u32, title_part: &str) -> Result<String> {
 pub fn install_rules() {
     // Hyprland matches these with a regular expression. A Lua escape such as
     // `%-` does not match the hyphen in `olu-asset`, so the rule never applied.
+    // Overlay windows must not take focus. Otherwise each photo steals the
+    // talk desktop and Olu looks like it closed.
     let _ = eval(
-        "hl.window_rule({ name = \"olu-asset-bare\", match = { title = \".*olu-asset.*\" }, float = true, border_size = 0, rounding = 0, [\"hyprbars:no_bar\"] = true, tag = \"-omarchy-titlebar\" })",
+        "hl.window_rule({ name = \"olu-asset-bare\", match = { title = \".*olu-asset.*\" }, float = true, border_size = 0, rounding = 0, no_focus = true, no_initial_focus = true, [\"hyprbars:no_bar\"] = true, tag = \"-omarchy-titlebar\" })",
     );
     let _ = eval(
-        "hl.window_rule({ name = \"olu-asset-class\", match = { class = \"^olu-asset$\" }, float = true, border_size = 0, rounding = 0, [\"hyprbars:no_bar\"] = true, tag = \"-omarchy-titlebar\" })",
+        "hl.window_rule({ name = \"olu-asset-class\", match = { class = \"^olu-asset$\" }, float = true, border_size = 0, rounding = 0, no_focus = true, no_initial_focus = true, [\"hyprbars:no_bar\"] = true, tag = \"-omarchy-titlebar\" })",
     );
     let _ = eval(
-        "hl.window_rule({ name = \"olu-asset-qml\", match = { class = \"org.qt-project.qml\", title = \".*olu-asset.*\" }, float = true, border_size = 0, rounding = 0, [\"hyprbars:no_bar\"] = true, tag = \"-omarchy-titlebar\" })",
+        "hl.window_rule({ name = \"olu-asset-qml\", match = { class = \"org.qt-project.qml\", title = \".*olu-asset.*\" }, float = true, border_size = 0, rounding = 0, no_focus = true, no_initial_focus = true, [\"hyprbars:no_bar\"] = true, tag = \"-omarchy-titlebar\" })",
     );
     // Active and inactive desktop opacity must not wash Olu out. The override
     // keeps each Olu window at 100% while it is not fading. set_prop cannot
@@ -393,6 +398,7 @@ pub fn raise_all() {
         );
     }
     set_opacity_lock(true);
+    keep_olu_focus();
 }
 
 pub fn fade_address(address: &str, out: bool) {
@@ -427,6 +433,17 @@ fn keep_olu_fullscreen() {
     let _ = eval(
         "local olu = hl.get_window(\"title:Olu\"); if olu then hl.dispatch(hl.dsp.window.fullscreen({ mode = \"fullscreen\", action = \"set\", window = olu })) end",
     );
+}
+
+pub fn keep_olu_focused() {
+    keep_olu_fullscreen();
+    let _ = eval(
+        "local olu = hl.get_window(\"title:Olu\"); if olu then hl.dispatch(hl.dsp.focus({ window = olu })) end",
+    );
+}
+
+fn keep_olu_focus() {
+    keep_olu_focused();
 }
 
 fn with_window(address: &str, body: &str) -> Result<()> {
