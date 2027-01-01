@@ -148,9 +148,8 @@ pub fn choose_youtube(request: &str) -> Result<String> {
 pub fn choose_scene(request: &str) -> Result<String> {
     let place_rule = weather_place_rule(request);
     let _ = crate::grid::tool_json();
-    let grid = crate::paths::runtime_dir().join("grid.json");
     let prompt = format!(
-         "Place a display on Olu's grid. Read {} once. Do not search the repo. Reply with JSON only.\n\
+         "Place a display on Olu's grid. The grid is below. Do not search the repo. Reply with JSON only.\nGrid:\n{}\n\
          {place_rule}\
          Rules:\n\
          - Place each item on the grid with col, row, col_span, and row_span.\n\
@@ -180,7 +179,7 @@ pub fn choose_scene(request: &str) -> Result<String> {
          - Finish the diagram in this reply. If a lookup takes too long, draw a short labeled example instead of stopping without JSON.\n\
          JSON shape: {{\"items\":[{{\"kind\":\"text\",\"text\":\"Monday 24\",\"shape\":\"\",\"image\":\"\",\"motion\":\"none\",\"col\":1,\"row\":1,\"col_span\":3,\"row_span\":1}}]}}\n\
          Request: {request}",
-        grid.display()
+        crate::grid::tool_json()
     );
     let reply = scene_reply(&prompt)?;
     note_route("grok-4.7 scene");
@@ -252,11 +251,10 @@ pub fn choose_photo_layout(photos: &[String]) -> Result<String> {
 /// Ask Grok which articles to show and where they go. The caller checks the rules.
 pub fn choose_article_layout(articles: &[crate::browse::Article]) -> Result<String> {
     let _ = crate::grid::tool_json();
-    let grid = crate::paths::runtime_dir().join("grid.json");
     let mut prompt = format!(
-        "Place articles on Olu's grid. Read {} once. Open each image file. Do not search the repo. Reply with JSON only.\n\
+        "Place articles on Olu's grid. The grid is below. Do not search the repo. Reply with JSON only.\nGrid:\n{}\n\
          Rules:\n",
-        grid.display()
+        crate::grid::tool_json()
     );
     prompt.push_str(
         "- Choose 3 or 4 articles from the list, by index.\n\

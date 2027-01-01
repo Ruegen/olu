@@ -143,10 +143,13 @@ impl Session {
     }
 
     pub fn set_mic_live(&self, live: bool) {
-        self.mic_live.store(live, Ordering::SeqCst);
+        let changed = self.mic_live.swap(live, Ordering::SeqCst) != live;
         self.mic_missing.store(!live, Ordering::SeqCst);
         if !live {
             self.set_mic_level(0.0);
+        }
+        if !changed {
+            return;
         }
         let mut inner = self.inner.lock().expect("session");
         inner.view.mic_live = live;
@@ -157,6 +160,9 @@ impl Session {
 
     pub fn set_mode(&self, mode: &str) {
         let mut inner = self.inner.lock().expect("session");
+        if inner.view.mode == mode {
+            return;
+        }
         inner.view.mode = mode.to_string();
         drop(inner);
         crate::watch::bump_state();
@@ -260,13 +266,11 @@ impl Session {
             match voice.as_ref() {
                 Some(engine) => engine
                     .speak(line)
+                    .or_else(|_| engine.speak(line))
                     .map(|samples| (samples, engine.backend.clone())),
-                None => crate::tts::speak_reply(line),
+                None if std::env::var_os("OLU_ALLOW_CPU_VOICE").is_some() => crate::tts::speak_reply(line),
+                None => Err(anyhow::anyhow!("The voice is not loaded.")),
             }
-        };
-        let spoken = match spoken {
-            Ok(ready) => Ok(ready),
-            Err(_) => crate::tts::speak_reply(line),
         };
         match spoken {
             Ok((samples, backend)) => {
@@ -940,6 +944,8 @@ impl Session {
             inner.view.reaction.clear();
             inner.view.articles.clear();
             inner.view.scene.clear();
+            let keep = inner.history.len().saturating_sub(8);
+            inner.history.drain(..keep);
             inner.history.clone()
         };
         crate::youtube_view::stop();
@@ -1429,9 +1435,14 @@ fn fit_photo_aspect(width: f32, height: f32, aspect: f32) -> (f32, f32) {
 }
 
 fn photo_aspect(path: &str) -> f32 {
-    let Ok(data) = std::fs::read(path) else {
+    let Ok(mut file) = std::fs::File::open(path) else {
         return 1.0;
     };
+    let mut data = vec![0u8; 64 * 1024];
+    let Ok(read) = std::io::Read::read(&mut file, &mut data) else {
+        return 1.0;
+    };
+    data.truncate(read);
     let Some((width, height)) = jpeg_size(&data).or_else(|| png_size(&data)).or_else(|| webp_size(&data)) else {
         return 1.0;
     };

@@ -182,6 +182,7 @@ Window {
             if (xhr.responseText) {
                 root.endpoint = xhr.responseText.trim();
                 root.pull();
+                root.pullMic();
             } else {
                 stateRetry.restart();
             }
@@ -282,21 +283,39 @@ Window {
 
     property bool micFromFile: false
 
+    property int micSeq: 0
+
     function pullMic() {
+        if (!root.endpoint)
+            return
         const xhr = new XMLHttpRequest();
         xhr.onreadystatechange = function () {
             if (xhr.readyState !== XMLHttpRequest.DONE) return;
-            const text = (xhr.responseText || "").trim();
-            if (!text) return;
-            const parts = text.split(/\s+/);
-            if (parts.length < 2) return;
-            root.micFromFile = true;
-            root.micLive = parts[0] === "1";
-            root.micMissing = !root.micLive;
-            root.micLevel = Number(parts[1]) || 0;
+            if (xhr.status !== 200) {
+                micRetry.restart();
+                return;
+            }
+            try {
+                const next = JSON.parse(xhr.responseText);
+                root.micFromFile = true;
+                root.micLive = next.live === true;
+                root.micMissing = !root.micLive;
+                root.micLevel = Number(next.level) || 0;
+                if (next.seq)
+                    root.micSeq = next.seq;
+            } catch (err) {
+            }
+            root.pullMic();
         };
-        xhr.open("GET", root.micFile);
+        xhr.open("GET", root.endpoint + "/mic?after=" + root.micSeq);
         xhr.send();
+    }
+
+    Timer {
+        id: micRetry
+        interval: 400
+        repeat: false
+        onTriggered: root.pullMic()
     }
 
     Timer {
@@ -325,7 +344,9 @@ Window {
             visible: !root.assetFullscreen,
             reaction: root.omiReaction,
             reaction_seq: root.omiReactionSeq,
-            bouncing: root.bouncing
+            bouncing: root.bouncing,
+            screen_w: root.width,
+            screen_h: root.height
         }))
     }
 
@@ -346,7 +367,7 @@ Window {
         id: omi
         // The visible Omi is its own window, kept above the floating assets.
         opacity: 0
-        visible: !root.assetFullscreen
+        visible: false
         width: root.articleMode ? 108 : 300
         height: root.articleMode ? 108 : 300
         x: root.bouncing ? bounce.x : (root.articleMode ? 42 : (root.width - width) / 2 + (root.lineText ? -220 : 0))

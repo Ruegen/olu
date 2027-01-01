@@ -153,13 +153,15 @@ pub fn chunk_level(chunk: &[f32]) -> f32 {
 pub fn write_meter(live: bool, level: f32) {
     let runtime = crate::paths::runtime_dir();
     let _ = std::fs::create_dir_all(&runtime);
-    let body = format!("{} {:.3}\n", if live { 1 } else { 0 }, level.clamp(0.0, 1.0));
+    // Bars care about the shown height, not every thousandth of the room level.
+    let shown = (level.clamp(0.0, 1.0) * 24.0).round() / 24.0;
+    let body = format!("{} {:.3}\n", if live { 1 } else { 0 }, shown);
     let tmp = runtime.join("mic-level.tmp");
     if std::fs::write(&tmp, &body).is_ok() {
         let previous = std::fs::read_to_string(runtime.join("mic-level")).unwrap_or_default();
         let _ = std::fs::rename(&tmp, runtime.join("mic-level"));
         if previous != body {
-            crate::watch::bump_state();
+            crate::watch::bump_mic();
         }
     }
 }
@@ -223,14 +225,14 @@ pub fn meter_loop() -> Result<()> {
     let sock = pcm_socket_path();
     let _ = std::fs::remove_file(&sock);
     let listener = UnixListener::bind(&sock).context("bind mic socket")?;
-    listener.set_nonblocking(true)?;
+    listener.set_nonblocking(false)?;
     let clients: Arc<Mutex<Vec<UnixStream>>> = Arc::new(Mutex::new(Vec::new()));
     let accept_clients = clients.clone();
     std::thread::spawn(move || accept_loop(listener, accept_clients));
     let monitor_sock = crate::playback::monitor_socket_path();
     let _ = std::fs::remove_file(&monitor_sock);
     let monitor_listener = UnixListener::bind(&monitor_sock).context("bind playback monitor")?;
-    monitor_listener.set_nonblocking(true)?;
+    monitor_listener.set_nonblocking(false)?;
     let monitor_clients: Arc<Mutex<Vec<UnixStream>>> = Arc::new(Mutex::new(Vec::new()));
     let accept_monitor = monitor_clients.clone();
     std::thread::spawn(move || accept_loop(monitor_listener, accept_monitor));
@@ -271,7 +273,7 @@ fn accept_loop(listener: UnixListener, clients: Arc<Mutex<Vec<UnixStream>>>) {
                 clients.lock().expect("pcm clients").push(stream);
             }
             Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
-                std::thread::sleep(Duration::from_millis(40));
+                std::thread::park();
             }
             Err(_) => std::thread::sleep(Duration::from_millis(80)),
         }
