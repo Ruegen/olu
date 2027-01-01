@@ -15,6 +15,7 @@ pub enum Intent {
     NextPhoto,
     Pause,
     Resume,
+    Skip,
     Fullscreen,
     Password,
     Code,
@@ -28,7 +29,9 @@ pub fn parse(text: &str) -> Intent {
             Intent::Stop
         }
         "pause" | "pause playback" | "pause the video" | "pause video" => Intent::Pause,
-        "resume" | "continue" | "play" | "resume playback" | "play the video" => Intent::Resume,
+        "resume" | "continue" | "play" | "resume playback" | "play the video" | "press play"
+        | "hit play" | "start the video" => Intent::Resume,
+        "skip" | "skip ahead" | "skip forward" | "skip the video" | "press skip" => Intent::Skip,
         "fullscreen" | "full screen" | "play fullscreen" | "play full screen"
         | "play it fullscreen" | "play it full screen" => Intent::Fullscreen,
         "clear" | "olu clear" | "please clear" => Intent::Clear,
@@ -115,6 +118,9 @@ mod tests {
         );
         assert_eq!(parse("fullscreen"), Intent::Fullscreen);
         assert_eq!(parse("full screen"), Intent::Fullscreen);
+        assert_eq!(parse("press play"), Intent::Resume);
+        assert_eq!(parse("skip"), Intent::Skip);
+        assert_eq!(parse("skip ahead"), Intent::Skip);
         assert_eq!(parse("show me my last photos"), Intent::Photos);
         assert_eq!(parse("next"), Intent::NextPhoto);
         assert_eq!(parse(" clear "), Intent::Clear);

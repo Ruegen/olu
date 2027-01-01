@@ -19,6 +19,8 @@ pub struct View {
     pub video_state: String,
     pub video_muted: bool,
     pub video_fullscreen: bool,
+    pub video_command: String,
+    pub video_command_seq: u64,
     pub place_x: f32,
     pub place_y: f32,
     pub place_width: f32,
@@ -76,6 +78,8 @@ impl Session {
                     video_state: String::new(),
                     video_muted: false,
                     video_fullscreen: false,
+                    video_command: String::new(),
+                    video_command_seq: 0,
                     place_x: 0.0,
                     place_y: 0.0,
                     place_width: 0.0,
@@ -284,6 +288,7 @@ impl Session {
                 if !inner.view.video.is_empty() {
                     inner.view.video_state = "stopped".into();
                     inner.view.video_fullscreen = false;
+                    Self::note_video_command(&mut inner.view, "stop");
                 }
                 "stopped".into()
             }
@@ -293,6 +298,7 @@ impl Session {
                     return "nothing is playing".into();
                 }
                 inner.view.video_state = "paused".into();
+                Self::note_video_command(&mut inner.view, "pause");
                 "paused".into()
             }
             Intent::Resume => {
@@ -303,7 +309,16 @@ impl Session {
                     return self.play_video(&request);
                 }
                 inner.view.video_state = "playing".into();
+                Self::note_video_command(&mut inner.view, "play");
                 "playing".into()
+            }
+            Intent::Skip => {
+                let mut inner = self.inner.lock().expect("session");
+                if inner.view.video.is_empty() || inner.view.video_state == "stopped" {
+                    return "nothing is playing".into();
+                }
+                Self::note_video_command(&mut inner.view, "skip");
+                "skipped".into()
             }
             Intent::Video(request) => self.play_video(&request),
             Intent::Fullscreen => {
@@ -331,6 +346,7 @@ impl Session {
                 inner.view.video.clear();
                 inner.view.video_state.clear();
                 inner.view.video_fullscreen = false;
+                Self::note_video_command(&mut inner.view, "stop");
                 inner.view.text = if inner.view.voice_down {
                     "Voice is down.\nCheck the speakers, then say try again.".into()
                 } else {
@@ -470,6 +486,11 @@ impl Session {
         message.to_string()
     }
 
+    fn note_video_command(view: &mut View, command: &str) {
+        view.video_command = command.to_string();
+        view.video_command_seq = view.video_command_seq.saturating_add(1);
+    }
+
     fn play_video(&self, request: &str) -> String {
         {
             let mut inner = self.inner.lock().expect("session");
@@ -498,6 +519,7 @@ impl Session {
                 inner.view.video_muted = muted;
                 inner.view.video_fullscreen = request.to_ascii_lowercase().contains("full screen")
                     || request.to_ascii_lowercase().contains("fullscreen");
+                Self::note_video_command(&mut inner.view, "play");
                 "playing".into()
             }
             Err(err) => {
