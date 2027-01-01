@@ -68,6 +68,14 @@ Window {
         xhr.send()
     }
 
+    function faceMode() {
+        const mode = root.place.mode || "idle"
+        // The kit has no speaking face. Speech keeps the calm idle face.
+        if (mode === "speaking")
+            return "idle"
+        return mode
+    }
+
     function applyPlace(next) {
         // Store the sequence before anything that can fail. The next request
         // waits for a newer place only after this sequence is kept.
@@ -199,6 +207,6 @@ Window {
         x: root.place.bouncing ? root.bounceX : 0
         y: root.place.bouncing ? root.bounceY : 0
         color: root.place.color || "#d6b779"
-        mode: root.place.mode || "idle"
+        mode: root.faceMode()
     }
 }
