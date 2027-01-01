@@ -52,13 +52,28 @@ pub const OLU_MARGIN_X_PX: f32 = 42.0;
 pub const OLU_MARGIN_Y_PX: f32 = 42.0;
 pub const OLU_GAP_PX: f32 = 20.0;
 
+/// Shadow falls right and a little down, so pieces leave room for that light.
+pub const SHADOW_PAD_RIGHT_PX: f32 = 68.0;
+pub const SHADOW_PAD_BOTTOM_PX: f32 = 60.0;
+
+fn play_right() -> f32 {
+    let width = crate::grid::current_screen().logical_w.max(1) as f32;
+    (PLAY_RIGHT - SHADOW_PAD_RIGHT_PX / width).max(PLAY_LEFT + 0.08)
+}
+
+fn play_bottom() -> f32 {
+    let height = crate::grid::current_screen().logical_h.max(1) as f32;
+    (PLAY_BOTTOM - SHADOW_PAD_BOTTOM_PX / height).max(PLAY_TOP + 0.08)
+}
+
 /// Keep-out box for the Olu icon, as fractions of the current logical screen.
 pub fn olu_keepout() -> (f32, f32, f32, f32) {
     let screen = crate::grid::current_screen();
     let width = screen.logical_w.max(1) as f32;
     let height = screen.logical_h.max(1) as f32;
     let left = ((OLU_MARGIN_X_PX - OLU_GAP_PX) / width).max(0.0);
-    let top = ((height - OLU_SIZE_PX - OLU_MARGIN_Y_PX - OLU_GAP_PX) / height).max(PLAY_TOP);
+    let top = ((height - OLU_SIZE_PX - OLU_MARGIN_Y_PX - OLU_GAP_PX - SHADOW_PAD_BOTTOM_PX) / height)
+        .max(PLAY_TOP);
     let right = ((OLU_MARGIN_X_PX + OLU_SIZE_PX + OLU_GAP_PX) / width).min(1.0);
     (left, top, (right - left).max(0.04), (1.0 - top).max(0.04))
 }
@@ -72,24 +87,40 @@ pub fn clamp_piece(x: f32, y: f32, width: f32, height: f32) -> Option<(f32, f32,
     if width <= 0.0 || height <= 0.0 {
         return None;
     }
+    let right = play_right();
+    let bottom = play_bottom();
+    let mut width = width.min(right - PLAY_LEFT);
+    let mut height = height.min(bottom - PLAY_TOP);
+    if width < 0.04 || height < 0.04 {
+        return None;
+    }
     let mut x = x.max(PLAY_LEFT);
-    let y = y.max(PLAY_TOP);
-    let mut width = width.min(PLAY_RIGHT - x);
-    let mut height = height.min(PLAY_BOTTOM - y);
+    let mut y = y.max(PLAY_TOP);
+    if x + width > right {
+        x = (right - width).max(PLAY_LEFT);
+    }
+    if y + height > bottom {
+        y = (bottom - height).max(PLAY_TOP);
+    }
+    width = width.min(right - x);
+    height = height.min(bottom - y);
     if width < 0.04 || height < 0.04 {
         return None;
     }
     let (olu_x, olu_y, olu_w, olu_h) = olu_keepout();
     if overlaps(x, y, width, height, olu_x, olu_y, olu_w, olu_h) {
         if y < olu_y {
-            height = (olu_y - y).min(height);
+            let shrunk = (olu_y - y).min(height);
+            if shrunk >= 0.04 {
+                height = shrunk;
+            }
         }
         if overlaps(x, y, width, height, olu_x, olu_y, olu_w, olu_h) {
             x = x.max(olu_x + olu_w);
-            width = width.min(PLAY_RIGHT - x);
+            width = width.min(right - x);
         }
     }
-    if width < 0.04 || height < 0.04 || x + width > PLAY_RIGHT + 0.001 || y + height > PLAY_BOTTOM + 0.001 {
+    if width < 0.04 || height < 0.04 || x + width > right + 0.001 || y + height > bottom + 0.001 {
         return None;
     }
     if overlaps(x, y, width, height, olu_x, olu_y, olu_w, olu_h) {
