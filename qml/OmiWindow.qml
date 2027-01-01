@@ -4,7 +4,8 @@ import "../examples/qml"
 
 Window {
     id: root
-    visible: place.visible !== false
+    visible: true
+    opacity: place.visible === false ? 0 : 1
     title: "olu-omi"
     color: "transparent"
     flags: Qt.FramelessWindowHint | Qt.WindowDoesNotAcceptFocus | Qt.WindowTransparentForInput
@@ -18,7 +19,7 @@ Window {
         h: 300,
         mode: "idle",
         color: "#d6b779",
-        visible: true,
+        visible: false,
         reaction: "",
         reaction_seq: 0,
         bouncing: false
@@ -27,10 +28,29 @@ Window {
     property real bounceY: 40
     property real bounceDx: 3
     property real bounceDy: 2
+    property real pop: 0
     property int seenReaction: 0
     property int placeSeq: 0
     property string endpoint: ""
     property string runtimeDir: ""
+
+    function showIfReady() {
+        const xhr = new XMLHttpRequest()
+        xhr.onreadystatechange = function () {
+            if (xhr.readyState !== XMLHttpRequest.DONE)
+                return
+            if (xhr.responseText && xhr.responseText.trim() === "1") {
+                root.place = Object.assign({}, root.place, { visible: true })
+                root.opacity = 1
+                root.pop = 1
+                root.popIn.start()
+            } else {
+                readyRetry.restart()
+            }
+        }
+        xhr.open("GET", "file://" + root.runtimeDir + "/speakers-ready")
+        xhr.send()
+    }
 
     function readEndpoint() {
         const xhr = new XMLHttpRequest()
@@ -50,7 +70,14 @@ Window {
 
     function applyPlace(next) {
         root.place = next
-        root.visible = next.visible !== false
+        if (next.visible !== false) {
+            root.visible = true
+            root.opacity = 1
+            root.pop = 1
+            root.popIn.start()
+        } else {
+            root.popOut.start()
+        }
         if (next.w)
             root.width = next.w + (next.bouncing ? 36 : 0)
         if (next.h)
@@ -112,7 +139,15 @@ Window {
             if (value.indexOf("/olu") >= 0 && !value.endsWith(".qml"))
                 root.runtimeDir = value
         }
+        root.showIfReady()
         root.readEndpoint()
+    }
+
+    Timer {
+        id: readyRetry
+        interval: 200
+        repeat: false
+        onTriggered: root.showIfReady()
     }
 
     Timer {
@@ -122,8 +157,31 @@ Window {
         onTriggered: root.readPlace()
     }
 
+    NumberAnimation {
+        id: popIn
+        target: root
+        property: "pop"
+        from: 0
+        to: 1
+        duration: 280
+        easing.type: Easing.OutBack
+        onFinished: root.pop = 1
+    }
+
+    NumberAnimation {
+        id: popOut
+        target: root
+        property: "pop"
+        to: 0
+        duration: 180
+        easing.type: Easing.InCubic
+        onFinished: root.visible = false
+    }
+
     Omi {
         id: omi
+        scale: 0.72 + 0.28 * root.pop
+        opacity: root.pop
         width: root.place.w || 108
         height: root.place.h || 108
         x: root.place.bouncing ? root.bounceX : 0

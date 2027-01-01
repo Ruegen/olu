@@ -175,16 +175,10 @@ fn watch_url(source: &str) -> String {
 
 fn wait_for_socket(socket: &std::path::Path) -> Result<()> {
     let dir = socket.parent().unwrap_or(socket);
-    let deadline = std::time::Instant::now() + Duration::from_secs(4);
     while !socket.exists() {
-        if std::time::Instant::now() >= deadline {
-            anyhow::bail!("The video window did not open a control socket.");
-        }
         let status = Command::new("inotifywait")
             .args([
                 "-q",
-                "-t",
-                "4",
                 "-e",
                 "create,close_write,moved_to",
                 dir.to_str().unwrap_or(""),
