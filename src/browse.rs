@@ -521,6 +521,12 @@ mod tests {
         let clear = super::clamp_piece(0.30, 0.20, 0.28, 0.22).expect("open play area");
         assert!(super::piece_is_clear(clear.0, clear.1, clear.2, clear.3));
 
+        let large = super::clamp_piece(0.10, 0.16, 0.70, 0.52).expect("large picture");
+        assert!(super::piece_is_clear(large.0, large.1, large.2, large.3));
+        assert!(large.2 > 0.60 && large.3 > 0.45, "large picture was shrunk: {large:?}");
+        assert!(super::piece_is_clear(0.18, 0.16, 0.72, 0.54));
+        assert!(!super::piece_is_clear(0.04, 0.62, 0.40, 0.28));
+
         let over_olu = super::clamp_piece(0.04, 0.70, 0.22, 0.22).expect("shift off Olu");
         assert!(
             super::piece_is_clear(over_olu.0, over_olu.1, over_olu.2, over_olu.3),

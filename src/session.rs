@@ -912,19 +912,47 @@ fn scene_image(raw: &str, index: usize) -> String {
     }
 }
 
+fn item_is_image(item: &serde_json::Value) -> bool {
+    item["kind"].as_str() == Some("image")
+        || item["image"]
+            .as_str()
+            .map(|path| !path.is_empty())
+            .unwrap_or(false)
+}
+
 fn scene_rect(item: &serde_json::Value) -> (f32, f32, f32, f32) {
+    let image = item_is_image(item);
     if let Some(col) = item["col"].as_f64() {
         let row = item["row"].as_f64().unwrap_or(0.0) as f32;
-        let col_span = item["col_span"].as_f64().unwrap_or(3.0) as f32;
-        let row_span = item["row_span"].as_f64().unwrap_or(1.0) as f32;
+        let col_span = item["col_span"].as_f64().unwrap_or(if image {
+            crate::grid::IMAGE_PREF_COLS as f64
+        } else {
+            3.0
+        }) as f32;
+        let row_span = item["row_span"].as_f64().unwrap_or(if image {
+            crate::grid::IMAGE_PREF_ROWS as f64
+        } else {
+            1.0
+        }) as f32;
         return crate::grid::cell_rect(col as f32, row, col_span, row_span);
     }
+    let default_w = if image { 0.48 } else { 0.16 };
+    let default_h = if image { 0.42 } else { 0.10 };
     (
         item["x"].as_f64().unwrap_or(-1.0) as f32,
         item["y"].as_f64().unwrap_or(-1.0) as f32,
-        item["width"].as_f64().unwrap_or(0.16) as f32,
-        item["height"].as_f64().unwrap_or(0.10) as f32,
+        item["width"].as_f64().unwrap_or(default_w) as f32,
+        item["height"].as_f64().unwrap_or(default_h) as f32,
     )
+}
+
+fn sized_image_rect(item: &serde_json::Value) -> (f32, f32, f32, f32) {
+    let (x, y, width, height) = scene_rect(item);
+    if item_is_image(item) {
+        crate::grid::enlarge_image(x, y, width, height)
+    } else {
+        (x, y, width, height)
+    }
 }
 
 fn parse_scene(raw: &str) -> anyhow::Result<Vec<crate::browse::SceneItem>> {
@@ -939,9 +967,12 @@ fn parse_scene(raw: &str) -> anyhow::Result<Vec<crate::browse::SceneItem>> {
     }
     let mut scene = Vec::new();
     for item in items {
-        let (x, y, width, height) = scene_rect(item);
+        let (x, y, width, height) = sized_image_rect(item);
         let (x, y, width, height) = fit_piece(x, y, width, height)?;
         check_scene_item(x, y, width, height, &scene)?;
+        if item_is_image(item) {
+            check_image_size(width, height)?;
+        }
         let kind = item["kind"].as_str().unwrap_or("text").to_string();
         let image = scene_image(item["image"].as_str().unwrap_or(""), scene.len());
         scene.push(crate::browse::SceneItem {
@@ -973,9 +1004,10 @@ fn parse_photos(raw: &str, photos: &[String]) -> anyhow::Result<Vec<crate::brows
     }
     let mut scene = Vec::new();
     for (index, item) in items.iter().enumerate() {
-        let (x, y, width, height) = scene_rect(item);
+        let (x, y, width, height) = sized_image_rect(item);
         let (x, y, width, height) = fit_piece(x, y, width, height)?;
         check_visible(x, y, width, height)?;
+        check_image_size(width, height)?;
         let image = item["image"]
             .as_str()
             .filter(|path| !path.is_empty())
@@ -1011,6 +1043,14 @@ fn check_visible(x: f32, y: f32, width: f32, height: f32) -> anyhow::Result<()> 
     Ok(())
 }
 
+fn check_image_size(width: f32, height: f32) -> anyhow::Result<()> {
+    let (min_w, min_h) = crate::grid::image_min_size();
+    if width + 0.01 < min_w || height + 0.01 < min_h {
+        anyhow::bail!("A picture was too small for the play area.");
+    }
+    Ok(())
+}
+
 fn check_scene_item(
     x: f32,
     y: f32,
@@ -1039,7 +1079,7 @@ fn check_scene_item(
 }
 
 fn article_height(width: f32) -> f32 {
-    (width * 0.42).clamp(0.18, 0.36)
+    (width * 0.48).clamp(0.20, 0.42)
 }
 
 fn check_place(x: f32, y: f32, width: f32, placed: &[crate::browse::Article]) -> anyhow::Result<()> {

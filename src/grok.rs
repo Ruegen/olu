@@ -139,9 +139,11 @@ pub fn choose_scene(request: &str) -> Result<String> {
          - Use the play area: x 0.04 to 0.96, y 0.14 to 0.92. Keep y at least 0.14.\n\
          - Do not overlap items. Leave a little space between separate groups. Marks that belong together may sit near each other.\n\
          - Do not cover the lower-left corner where Olu sits small.\n\
+         - Keep every piece fully on the screen. Nothing may cover or clip Olu.\n\
          - The playground is not limited to articles, diagrams, or weather. Show whatever the request needs.\n\
          - You may use any kind name. Include text, an image path, or a shape when that helps. You may set motion to drift or none.\n\
          - Small marks are allowed, down to about 0.02 of the screen, as long as each item stays inside the play area.\n\
+         - A picture should use more of the play area: at least 5 columns by 4 rows, preferably about 7 by 5, and it may fill most of the open screen.\n\
          - Do not use a fixed layout for any subject. Invent the display that best conveys the answer.\n\
          - News articles are separate pieces. One subject, such as weather, is one organized display: keep related facts together and aligned. Do not scatter one subject like news articles.\n\
          - If you need current facts, use web search. Do not run shell commands.\n\
@@ -183,8 +185,9 @@ pub fn choose_photo_layout(photos: &[String]) -> Result<String> {
     let _ = crate::grid::tool_json();
     let mut prompt = String::from(
         "Place these photos on Olu's grid. Read /run/user/1000/olu/grid.json once. Do not search the repo. Reply with JSON only.\n\
-         Overlap is allowed. Make a loose stack. Keep every photo fully on the screen. Do not cover or clip Olu. Leave columns 0-1 and rows 6-7 empty.\n\
-         JSON shape: {\"items\":[{\"kind\":\"image\",\"image\":\"/path.jpg\",\"col\":2,\"row\":1,\"col_span\":4,\"row_span\":3}]}\n\
+         Overlap is allowed. Make a loose stack. Make each photo large: at least 5 columns by 4 rows, preferably about 7 by 5. Photos may use most of the play area. Do not keep them small in the middle of the screen.\n\
+         Keep every photo fully on the screen. Do not cover or clip Olu. Leave columns 0-1 and rows 6-7 empty.\n\
+         JSON shape: {\"items\":[{\"kind\":\"image\",\"image\":\"/path.jpg\",\"col\":2,\"row\":0,\"col_span\":7,\"row_span\":5}]}\n\
          Photos:\n",
     );
     for (index, photo) in photos.iter().enumerate() {
@@ -222,7 +225,7 @@ pub fn choose_article_layout(articles: &[crate::browse::Article]) -> Result<Stri
     prompt.push_str(
         "- Choose 3 or 4 articles from the list, by index.\n\
          - Place each one on the grid with col, row, col_span, and row_span.\n\
-         - An article with an image should span enough cells for the picture to stay clear.\n\
+         - An article with an image should span enough cells for the picture to stay clear and large, at least 5 columns by 4 rows when the article has a picture.\n\
          - Keep y at least 0.14 so nothing sits against the top marks.\n\
          - Keep every item inside x 0.04 to 0.96 and y 0.14 to 0.92.\n\
          - Leave clear space between items. Do not overlap them.\n\
@@ -230,7 +233,7 @@ pub fn choose_article_layout(articles: &[crate::browse::Article]) -> Result<Stri
          - image_side is left or right: the corner of the text where the image sits. Text wraps beside the image and continues under it.\n\
          - Open each image file and judge it. If an image is unworthy or too blurry, set use_image to false and still show that article as text.\n\
          - Do not leave an article out because its image is bad. Leave out the image only.\n\
-         JSON shape: {\"articles\":[{\"index\":0,\"col\":0,\"row\":0,\"col_span\":6,\"row_span\":3,\"image_side\":\"left\",\"use_image\":true}]}\n\
+         JSON shape: {\"articles\":[{\"index\":0,\"col\":0,\"row\":0,\"col_span\":6,\"row_span\":4,\"image_side\":\"left\",\"use_image\":true}]}\n\
          Articles:\n",
     );
     for (index, article) in articles.iter().enumerate() {
