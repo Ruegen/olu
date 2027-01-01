@@ -47,6 +47,20 @@ pub fn clear() {
     close_all();
 }
 
+pub fn close_address(address: &str) {
+    if address.is_empty() {
+        return;
+    }
+    let _ = with_window(
+        address,
+        "hl.dispatch(hl.dsp.window.close({ window = w }));",
+    );
+    let mut guard = STAGE.lock().expect("assets");
+    if let Some(stage) = guard.as_mut() {
+        stage.windows.retain(|window| window.address != address);
+    }
+}
+
 pub fn fade_out() {
     let mut guard = STAGE.lock().expect("assets");
     let Some(stage) = guard.as_mut() else {
@@ -150,7 +164,7 @@ pub fn show_articles(cards: &[crate::browse::Article]) -> Result<()> {
             "panel": theme.panel,
             "fade": "in"
         });
-        let height = 0.28;
+        let height = if card.height > 0.04 { card.height } else { 0.28 };
         let rect = content_rect(card.x, card.y, card.width, height, !card.image.is_empty());
         let mut spec = spec;
         spec["width"] = json!(rect.2);
@@ -224,10 +238,20 @@ pub fn fullscreen() -> Result<()> {
     let Some(stage) = guard.as_ref() else {
         anyhow::bail!("nothing to show");
     };
-    for window in &stage.windows {
-        place(&window.address, ox, oy, screen.logical_w, screen.logical_h)?;
-        raise(&window.address);
-    }
+    let front = stage
+        .windows
+        .iter()
+        .filter(|window| window.photo)
+        .nth(stage.photo_index)
+        .or_else(|| stage.windows.last());
+    let Some(window) = front else {
+        anyhow::bail!("nothing to show");
+    };
+    let address = window.address.clone();
+    drop(guard);
+    place(&address, ox, oy, screen.logical_w, screen.logical_h)?;
+    raise(&address);
+    raise_omi();
     Ok(())
 }
 
@@ -290,10 +314,21 @@ fn spawn_qml(index: usize, spec: Value, rect: (i32, i32, i32, i32), photo: bool)
         .stderr(Stdio::null())
         .spawn()
         .context("start asset window")?;
-    let opened = crate::hypr::wait_for_title(&title, Duration::from_secs(6))?;
+    let mut child = child;
+    let opened = match crate::hypr::wait_for_title(&title, Duration::from_secs(6)) {
+        Ok(opened) => opened,
+        Err(err) => {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(err);
+        }
+    };
     let address = opened.address;
-    dress(&address)?;
-    place(&address, rect.0, rect.1, rect.2, rect.3)?;
+    if let Err(err) = dress(&address).and_then(|_| place(&address, rect.0, rect.1, rect.2, rect.3)) {
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err(err);
+    }
     fade_address(&address, false);
     keep_olu_focus();
     Ok(AssetWin {
@@ -563,10 +598,27 @@ fn keep_olu_fullscreen() {
 
 pub fn keep_olu_focused() {
     keep_olu_fullscreen();
-    let _ = eval(
-        "local olu = hl.get_window(\"title:Olu\"); if olu then hl.dispatch(hl.dsp.focus({ window = olu })) end",
-    );
+    // Focusing the talk window would switch the user off the desktop they are on.
+    let here = crate::workspace::active_workspace().ok();
+    let last = talk_workspace();
+    if here == Some(last) {
+        let _ = eval(
+            "local olu = hl.get_window(\"title:Olu\"); if olu then hl.dispatch(hl.dsp.focus({ window = olu })) end",
+        );
+    }
     raise_omi();
+}
+
+pub fn clear_rules() {
+    let _ = eval(
+        "hl.window_rule({ name = \"olu-asset-bare\", enabled = false }); \
+         hl.window_rule({ name = \"olu-asset-class\", enabled = false }); \
+         hl.window_rule({ name = \"olu-asset-qml\", enabled = false }); \
+         hl.window_rule({ name = \"olu-omi\", enabled = false }); \
+         hl.window_rule({ name = \"olu-talk-workspace\", enabled = false }); \
+         hl.window_rule({ name = \"olu-omi-workspace\", enabled = false }); \
+         hl.window_rule({ name = \"olu-asset-workspace\", enabled = false })",
+    );
 }
 
 pub fn raise_omi() {
@@ -610,9 +662,21 @@ pub fn start_omi() -> Result<Child> {
         .stderr(Stdio::null())
         .spawn()
         .context("start Omi window")?;
-    let opened = crate::hypr::wait_for_title("olu-omi", Duration::from_secs(6))?;
+    let mut child = child;
+    let opened = match crate::hypr::wait_for_title("olu-omi", Duration::from_secs(6)) {
+        Ok(opened) => opened,
+        Err(err) => {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(err);
+        }
+    };
     let address = opened.address;
-    dress(&address)?;
+    if let Err(err) = dress(&address) {
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err(err);
+    }
     follow_omi();
     raise_omi();
     keep_olu_focus();
@@ -730,9 +794,11 @@ fn monitor_origin() -> (i32, i32) {
     let Some(list) = parsed.as_array() else {
         return (0, 0);
     };
+    let held = crate::workspace::talk_monitor();
     let chosen = list
         .iter()
-        .find(|monitor| monitor["focused"].as_bool() == Some(true))
+        .find(|monitor| monitor["name"].as_str() == Some(held.as_str()))
+        .or_else(|| list.iter().find(|monitor| monitor["focused"].as_bool() == Some(true)))
         .or_else(|| list.first());
     let Some(monitor) = chosen else {
         return (0, 0);

@@ -37,9 +37,11 @@ fn read_monitor() -> Option<Screen> {
     }
     let monitors: serde_json::Value = serde_json::from_slice(&out.stdout).ok()?;
     let list = monitors.as_array()?;
+    let held = crate::workspace::talk_monitor();
     let chosen = list
         .iter()
-        .find(|monitor| monitor["focused"].as_bool() == Some(true))
+        .find(|monitor| monitor["name"].as_str() == Some(held.as_str()))
+        .or_else(|| list.iter().find(|monitor| monitor["focused"].as_bool() == Some(true)))
         .or_else(|| list.first())?;
     let mut physical_w = chosen["width"].as_i64()? as i32;
     let mut physical_h = chosen["height"].as_i64()? as i32;

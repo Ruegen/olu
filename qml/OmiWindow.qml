@@ -20,8 +20,13 @@ Window {
         color: "#d6b779",
         visible: true,
         reaction: "",
-        reaction_seq: 0
+        reaction_seq: 0,
+        bouncing: false
     })
+    property real bounceX: 40
+    property real bounceY: 40
+    property real bounceDx: 3
+    property real bounceDy: 2
     property int seenReaction: 0
     property int placeSeq: 0
     property string endpoint: ""
@@ -56,6 +61,40 @@ Window {
         }
         if (next.seq)
             root.placeSeq = next.seq
+        if (next.bouncing && !root.bounce.running) {
+            root.bounceX = next.x || 40
+            root.bounceY = next.y || 40
+        }
+    }
+
+    Timer {
+        id: bounce
+        interval: 16
+        running: root.place.bouncing === true
+        repeat: true
+        onTriggered: {
+            root.bounceX += root.bounceDx
+            root.bounceY += root.bounceDy
+            const screenW = Screen.width
+            const screenH = Screen.height
+            if (root.bounceX < 0 || root.bounceX + root.width > screenW) root.bounceDx *= -1
+            if (root.bounceY < 0 || root.bounceY + root.height > screenH) root.bounceDy *= -1
+            if (!root.endpoint) return
+            const xhr = new XMLHttpRequest()
+            xhr.open("POST", root.endpoint + "/omi-place")
+            xhr.send(JSON.stringify({
+                x: Math.round(root.bounceX),
+                y: Math.round(root.bounceY),
+                w: Math.round(root.width),
+                h: Math.round(root.height),
+                mode: root.place.mode,
+                color: root.place.color,
+                visible: true,
+                reaction: root.place.reaction,
+                reaction_seq: root.place.reaction_seq,
+                bouncing: true
+            }))
+        }
     }
 
     function readPlace() {

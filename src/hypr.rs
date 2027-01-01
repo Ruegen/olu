@@ -4,6 +4,7 @@ use anyhow::{Context, Result};
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader};
 use std::os::unix::net::UnixStream;
+use std::process::Command;
 use std::sync::{Condvar, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -41,9 +42,26 @@ pub fn start() -> Result<()> {
     drop(lock.lock().expect("hypr events"));
     std::thread::Builder::new()
         .name("olu-hypr-events".into())
-        .spawn(move || read_events(stream))
+        .spawn(move || read_events_forever(stream))
         .context("start Hyprland event reader")?;
     Ok(())
+}
+
+fn read_events_forever(stream: UnixStream) {
+    let mut stream = Some(stream);
+    loop {
+        if let Some(current) = stream.take() {
+            read_events(current);
+        }
+        let Ok(path) = event_socket() else {
+            std::thread::park_timeout(Duration::from_millis(200));
+            continue;
+        };
+        match UnixStream::connect(&path) {
+            Ok(next) => stream = Some(next),
+            Err(_) => std::thread::park_timeout(Duration::from_millis(200)),
+        }
+    }
 }
 
 pub fn wait_for_title(title: &str, timeout: Duration) -> Result<OpenWindow> {
@@ -82,7 +100,14 @@ fn read_events(stream: UnixStream) {
             let (lock, cv) = seen();
             let mut guard = lock.lock().expect("hypr events");
             guard.opened.insert(window.address.clone(), true);
-            if let Some(title) = guard.by_address.get(&window.address).cloned() {
+            let title = guard
+                .by_address
+                .get(&window.address)
+                .cloned()
+                .filter(|title| !title.is_empty())
+                .unwrap_or_else(|| window.title.clone());
+            if !title.is_empty() {
+                guard.by_address.insert(window.address.clone(), title.clone());
                 guard.by_title.insert(
                     title.clone(),
                     OpenWindow {
@@ -91,8 +116,7 @@ fn read_events(stream: UnixStream) {
                     },
                 );
             } else {
-                guard.by_address.insert(window.address.clone(), window.title.clone());
-                guard.by_title.insert(window.title.clone(), window);
+                guard.by_address.entry(window.address.clone()).or_default();
             }
             cv.notify_all();
         } else if let Some((address, title)) = parse_title(&line) {
@@ -102,7 +126,10 @@ fn read_events(stream: UnixStream) {
             guard.by_address.insert(address.clone(), title.clone());
             guard.by_title.insert(
                 title.clone(),
-                OpenWindow { address, title },
+                OpenWindow {
+                    address: address.clone(),
+                    title,
+                },
             );
             cv.notify_all();
         } else if let Some(address) = parse_close(&line) {
@@ -115,6 +142,12 @@ fn read_events(stream: UnixStream) {
         }
         if line.starts_with("openwindow>>") || line.starts_with("windowtitlev2>>") {
             crate::float::on_window_open();
+            if let Some(address) = event_address(&line) {
+                let title = title_for(&address);
+                if crate::workspace::is_olu_title(&title) {
+                    crate::float::keep_on_last_workspace(&address, &title);
+                }
+            }
         }
         if line.starts_with("createworkspacev2>>") || line.starts_with("destroyworkspacev2>>") {
             crate::float::settle_last_workspace();
@@ -146,14 +179,26 @@ fn read_events(stream: UnixStream) {
     }
 }
 
+fn event_address(line: &str) -> Option<String> {
+    let rest = line
+        .strip_prefix("openwindow>>")
+        .or_else(|| line.strip_prefix("windowtitlev2>>"))?;
+    let address = normalize(rest.split(',').next()?);
+    if address.is_empty() {
+        None
+    } else {
+        Some(address)
+    }
+}
+
 fn parse_open(line: &str) -> Option<OpenWindow> {
     let rest = line.strip_prefix("openwindow>>")?;
     let mut parts = rest.splitn(4, ',');
     let address = normalize(parts.next()?);
     let _workspace = parts.next()?;
     let _class = parts.next()?;
-    let title = parts.next()?.to_string();
-    if address.is_empty() || title.is_empty() {
+    let title = parts.next().unwrap_or("").to_string();
+    if address.is_empty() {
         return None;
     }
     Some(OpenWindow {
@@ -246,7 +291,15 @@ fn normalize(address: &str) -> String {
 }
 
 fn event_socket() -> Result<String> {
-    let runtime = std::env::var("XDG_RUNTIME_DIR").unwrap_or_else(|_| "/run/user/1000".into());
+    let runtime = std::env::var("XDG_RUNTIME_DIR").unwrap_or_else(|_| {
+        let uid = Command::new("id").arg("-u").output().ok();
+        let uid = uid
+            .and_then(|out| String::from_utf8(out.stdout).ok())
+            .map(|text| text.trim().to_string())
+            .filter(|text| !text.is_empty())
+            .unwrap_or_else(|| "0".into());
+        format!("/run/user/{uid}")
+    });
     let signature = std::env::var("HYPRLAND_INSTANCE_SIGNATURE")
         .context("Hyprland is not running, so window events are unavailable")?;
     Ok(format!("{runtime}/hypr/{signature}/.socket2.sock"))

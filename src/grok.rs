@@ -148,8 +148,9 @@ pub fn choose_youtube(request: &str) -> Result<String> {
 pub fn choose_scene(request: &str) -> Result<String> {
     let place_rule = weather_place_rule(request);
     let _ = crate::grid::tool_json();
+    let grid = crate::paths::runtime_dir().join("grid.json");
     let prompt = format!(
-         "Place a display on Olu's grid. Read /run/user/1000/olu/grid.json once. Do not search the repo. Reply with JSON only.\n\
+         "Place a display on Olu's grid. Read {} once. Do not search the repo. Reply with JSON only.\n\
          {place_rule}\
          Rules:\n\
          - Place each item on the grid with col, row, col_span, and row_span.\n\
@@ -178,7 +179,8 @@ pub fn choose_scene(request: &str) -> Result<String> {
          - Omi stays fully visible unless the request asked for fullscreen.\n\
          - Finish the diagram in this reply. If a lookup takes too long, draw a short labeled example instead of stopping without JSON.\n\
          JSON shape: {{\"items\":[{{\"kind\":\"text\",\"text\":\"Monday 24\",\"shape\":\"\",\"image\":\"\",\"motion\":\"none\",\"col\":1,\"row\":1,\"col_span\":3,\"row_span\":1}}]}}\n\
-         Request: {request}"
+         Request: {request}",
+        grid.display()
     );
     let reply = scene_reply(&prompt)?;
     note_route("grok-4.7 scene");
@@ -204,32 +206,57 @@ fn weather_place_rule(request: &str) -> String {
     }
 }
 
-/// Ask Grok to place the last photos. Overlap is allowed for a photo stack.
+fn local_reply_layout(prompt: &str) -> Result<String> {
+    ensure_ollama()?;
+    let body = json!({
+        "model": LOCAL_MODEL,
+        "prompt": prompt,
+        "stream": false,
+        "keep_alive": "30m",
+        "options": {
+            "num_predict": 400,
+            "temperature": 0.1
+        }
+    })
+    .to_string();
+    let raw = http_post("/api/generate", &body)?;
+    let parsed: serde_json::Value = serde_json::from_str(&raw).context("ollama json")?;
+    let text = parsed["response"].as_str().unwrap_or("").trim().to_string();
+    if text.is_empty() {
+        anyhow::bail!("local reply was empty");
+    }
+    Ok(text)
+}
+
+/// Place the last photos with the small local model. Overlap is allowed for a photo stack.
 pub fn choose_photo_layout(photos: &[String]) -> Result<String> {
-    let _ = crate::grid::tool_json();
-    let mut prompt = String::from(
-        "Place these photos on Olu's grid. Read /run/user/1000/olu/grid.json once. Do not search the repo. Reply with JSON only.\n\
+    let grid = crate::grid::tool_json();
+    let mut prompt = format!(
+        "Place these photos on Olu's grid. The grid is below. Do not search the repo. Reply with JSON only.\n\
+         Grid:\n{grid}\n\
          Overlap is allowed. Fill the open desktop with each photo. Leave only the top marks, the Olu icon, and the drop shadow.\n\
          Each photo is its own floating Hyprland window. Place and resize with col, row, col_span, and row_span. Next brings the next photo forward.\n\
          Do not leave a wide empty margin around the photos. Offset the photos a little so more than one photo stays visible.\n\
          Keep every photo fully on the screen. Do not cover or clip Olu. Leave columns 0-1 and rows 6-7 empty.\n\
-         JSON shape: {\"items\":[{\"kind\":\"image\",\"image\":\"/path.jpg\",\"col\":1,\"row\":0,\"col_span\":10,\"row_span\":6}]}\n\
+         JSON shape: {{\"items\":[{{\"kind\":\"image\",\"image\":\"/path.jpg\",\"col\":1,\"row\":0,\"col_span\":10,\"row_span\":6}}]}}\n\
          Photos:\n",
     );
     for (index, photo) in photos.iter().enumerate() {
         prompt.push_str(&format!("{index}: {photo}\n"));
     }
-    let reply = reasoning_with_tools(&prompt)?;
-    note_route("grok-4.7 photos");
+    let reply = local_reply_layout(&prompt)?;
+    note_route("local llama3.2 photos");
     Ok(reply)
 }
 
 /// Ask Grok which articles to show and where they go. The caller checks the rules.
 pub fn choose_article_layout(articles: &[crate::browse::Article]) -> Result<String> {
     let _ = crate::grid::tool_json();
-    let mut prompt = String::from(
-        "Place articles on Olu's grid. Read /run/user/1000/olu/grid.json once. Open each image file. Do not search the repo. Reply with JSON only.\n\
+    let grid = crate::paths::runtime_dir().join("grid.json");
+    let mut prompt = format!(
+        "Place articles on Olu's grid. Read {} once. Open each image file. Do not search the repo. Reply with JSON only.\n\
          Rules:\n",
+        grid.display()
     );
     prompt.push_str(
         "- Choose 3 or 4 articles from the list, by index.\n\
@@ -645,11 +672,36 @@ fn http_post(path: &str, body: &str) -> Result<String> {
 fn read_http_body(stream: &mut TcpStream) -> Result<String> {
     let mut buf = String::new();
     stream.read_to_string(&mut buf)?;
-    let body = buf.split("\r\n\r\n").nth(1).unwrap_or("").trim().to_string();
+    let (head, body) = buf.split_once("\r\n\r\n").unwrap_or(("", ""));
+    let body = if head.to_ascii_lowercase().contains("transfer-encoding: chunked") {
+        decode_chunked(body)?
+    } else {
+        body.trim().to_string()
+    };
     if body.is_empty() {
         anyhow::bail!("empty ollama response");
     }
     Ok(body)
+}
+
+fn decode_chunked(body: &str) -> Result<String> {
+    let mut rest = body;
+    let mut out = String::new();
+    loop {
+        let Some((size_line, after)) = rest.split_once("\r\n") else {
+            break;
+        };
+        let size = usize::from_str_radix(size_line.trim(), 16).unwrap_or(0);
+        if size == 0 {
+            break;
+        }
+        if after.len() < size {
+            anyhow::bail!("ollama json");
+        }
+        out.push_str(&after[..size]);
+        rest = after[size..].strip_prefix("\r\n").unwrap_or(&after[size..]);
+    }
+    Ok(out)
 }
 
 #[cfg(test)]
