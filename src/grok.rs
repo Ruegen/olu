@@ -127,6 +127,23 @@ fn local_reply(prompt: &str) -> Result<String> {
     Ok(text)
 }
 
+/// Ask Grok for one embeddable YouTube video. Web search is allowed. The file is not downloaded.
+pub fn choose_youtube(request: &str) -> Result<String> {
+    let prompt = format!(
+        "Find one YouTube video that matches this request. Use web search. Reply with JSON only.\n\
+         Rules:\n\
+         - Pick a real public YouTube video that can be embedded.\n\
+         - id is the 11-character YouTube video id.\n\
+         - url is the normal watch address, https://www.youtube.com/watch?v= followed by that id.\n\
+         - Do not download the video. Do not give a file path.\n\
+         JSON shape: {{\"id\":\"M7lc1UVf-VE\",\"title\":\"title\",\"url\":\"https://www.youtube.com/watch?v=M7lc1UVf-VE\"}}\n\
+         Request: {request}"
+    );
+    let reply = scene_reply(&prompt)?;
+    note_route("grok-4.7 youtube");
+    Ok(reply)
+}
+
 /// Ask Grok what to show in the play area and where. The display is not a fixed layout.
 pub fn choose_scene(request: &str) -> Result<String> {
     let place_rule = weather_place_rule(request);

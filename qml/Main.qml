@@ -2,6 +2,7 @@ import QtQuick
 import QtQuick.Window
 import QtQuick.Effects
 import QtMultimedia
+import QtWebEngine
 import "../examples/qml"
 
 Window {
@@ -53,7 +54,9 @@ Window {
     property var scene: []
     property string videoPath: ""
     property string videoState: ""
+    property bool videoFullscreen: false
     property bool articleMode: false
+    readonly property bool youtubeVideo: root.videoPath.indexOf("https://www.youtube.com/embed/") === 0
     // The play area is the open screen. Grok chooses each place inside it.
     readonly property real playLeft: 0.04
     readonly property real playRight: 0.96
@@ -117,10 +120,15 @@ Window {
     }
 
     function fitVideo() {
+        if (root.videoFullscreen) {
+            return { x: 0, y: 0, w: root.width, h: root.height };
+        }
         // Fill the desktop. Keep the top marks, the corner icon, and the shadow clear.
-        const aspect = (clip.implicitWidth > 1 && clip.implicitHeight > 1)
-            ? clip.implicitWidth / clip.implicitHeight
-            : 16 / 9;
+        const aspect = root.youtubeVideo
+            ? 16 / 9
+            : ((clip.implicitWidth > 1 && clip.implicitHeight > 1)
+                ? clip.implicitWidth / clip.implicitHeight
+                : 16 / 9);
         const edge = 24;
         const top = 36;
         const right = root.width - edge - root.shadowPadRight;
@@ -195,6 +203,7 @@ Window {
             root.scene = root.state.scene || [];
             root.videoPath = root.state.video || "";
             root.videoState = root.state.video_state || "";
+            root.videoFullscreen = root.state.video_fullscreen === true;
             root.articleMode = root.articles.length > 0 || root.scene.length > 0 || root.videoPath.length > 0;
             // Articles use their own cards. The spoken line stays empty while they are up.
             root.lineText = root.articleMode ? "" : (root.state.text || "");
@@ -374,8 +383,9 @@ Window {
             id: clip
             anchors.fill: parent
             anchors.margins: 0
+            visible: !root.youtubeVideo
             opacity: 0
-            source: root.videoPath ? ("file://" + root.videoPath) : ""
+            source: (!root.youtubeVideo && root.videoPath) ? ("file://" + root.videoPath) : ""
             muted: root.state.video_muted === true
             fillMode: VideoOutput.PreserveAspectFit
             loops: MediaPlayer.Infinite
@@ -383,7 +393,29 @@ Window {
         }
 
         LiftShadow {
+            visible: !root.youtubeVideo
             liftSource: clip
+        }
+
+        WebEngineView {
+            id: youtube
+            anchors.fill: parent
+            visible: root.youtubeVideo && root.videoPath.length > 0 && root.videoState !== "stopped"
+            url: visible ? root.videoPath : "about:blank"
+            backgroundColor: "#000000"
+            settings.javascriptEnabled: true
+            settings.playbackRequiresUserGesture: false
+            settings.fullScreenSupportEnabled: true
+            settings.localContentCanAccessRemoteUrls: true
+            onFullScreenRequested: function (request) {
+                request.accept();
+                root.videoFullscreen = request.toggleOn;
+            }
+        }
+
+        LiftShadow {
+            visible: root.youtubeVideo && !root.videoFullscreen
+            liftSource: youtube
         }
 
         Text {
@@ -398,8 +430,20 @@ Window {
         }
     }
 
+    function youtubeCommand(script) {
+        if (root.youtubeVideo)
+            youtube.runJavaScript(script);
+    }
+
     onVideoStateChanged: {
-        if (!root.videoPath)
+        if (root.youtubeVideo) {
+            if (!root.videoPath || root.videoState === "stopped")
+                youtubeCommand("var p=document.getElementById('movie_player'); if(p&&p.stopVideo)p.stopVideo(); var v=document.querySelector('video'); if(v){v.pause();}");
+            else if (root.videoState === "playing")
+                youtubeCommand("var p=document.getElementById('movie_player'); if(p&&p.playVideo)p.playVideo(); var v=document.querySelector('video'); if(v){v.play();}");
+            else if (root.videoState === "paused")
+                youtubeCommand("var p=document.getElementById('movie_player'); if(p&&p.pauseVideo)p.pauseVideo(); var v=document.querySelector('video'); if(v){v.pause();}");
+        } else if (!root.videoPath)
             clip.stop();
         else if (root.videoState === "playing")
             clip.play();
@@ -407,6 +451,15 @@ Window {
             clip.pause();
         else if (root.videoState === "stopped")
             clip.stop();
+        videoFrame.visible = root.videoPath.length > 0 && root.videoState !== "stopped";
+    }
+
+    onVideoPathChanged: {
+        if (!root.videoPath) {
+            clip.stop();
+            youtube.url = "about:blank";
+            root.videoFullscreen = false;
+        }
         videoFrame.visible = root.videoPath.length > 0 && root.videoState !== "stopped";
     }
 

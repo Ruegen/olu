@@ -10,11 +10,12 @@ pub enum Intent {
     Email,
     Browse(String),
     Scene(String),
-    Video,
+    Video(String),
     Photos,
     NextPhoto,
     Pause,
     Resume,
+    Fullscreen,
     Password,
     Code,
     Talk(String),
@@ -28,6 +29,8 @@ pub fn parse(text: &str) -> Intent {
         }
         "pause" | "pause playback" | "pause the video" | "pause video" => Intent::Pause,
         "resume" | "continue" | "play" | "resume playback" | "play the video" => Intent::Resume,
+        "fullscreen" | "full screen" | "play fullscreen" | "play full screen"
+        | "play it fullscreen" | "play it full screen" => Intent::Fullscreen,
         "clear" | "olu clear" | "please clear" => Intent::Clear,
         "next" | "next photo" | "show the next photo" => Intent::NextPhoto,
         "close" | "olu close" | "please close" => Intent::Close,
@@ -40,7 +43,7 @@ pub fn parse(text: &str) -> Intent {
         "sudo" | "password" => Intent::Password,
         "code" | "coding" => Intent::Code,
         other if wants_photos(other) => Intent::Photos,
-        other if wants_video(other) => Intent::Video,
+        other if wants_video(other) => Intent::Video(text.trim().to_string()),
         other if wants_display(other) => Intent::Scene(text.trim().to_string()),
         other if other.starts_with("browse ") || crate::browse::wants_collection(other) => {
             Intent::Browse(text.trim().to_string())
@@ -59,11 +62,17 @@ fn wants_photos(text: &str) -> bool {
 
 fn wants_video(text: &str) -> bool {
     let lower = text.to_ascii_lowercase();
-    lower.contains("video")
+    (lower.contains("video")
         && (lower.contains("play")
             || lower.contains("show")
             || lower.contains("pull")
-            || lower.contains("watch"))
+            || lower.contains("watch")))
+        || (lower.contains("youtube")
+            && (lower.contains("play")
+                || lower.contains("show")
+                || lower.contains("pull")
+                || lower.contains("watch")
+                || lower.contains("video")))
 }
 
 /// A request to put something on the playground. The subject is not limited.
@@ -99,7 +108,13 @@ mod tests {
         assert_eq!(parse("Stop."), Intent::Stop);
         assert_eq!(parse("pause"), Intent::Pause);
         assert_eq!(parse("stop playback"), Intent::Stop);
-        assert_eq!(parse("play a video"), Intent::Video);
+        assert_eq!(parse("play a video"), Intent::Video("play a video".into()));
+        assert_eq!(
+            parse("pull me a wedding video of YouTube"),
+            Intent::Video("pull me a wedding video of YouTube".into())
+        );
+        assert_eq!(parse("fullscreen"), Intent::Fullscreen);
+        assert_eq!(parse("full screen"), Intent::Fullscreen);
         assert_eq!(parse("show me my last photos"), Intent::Photos);
         assert_eq!(parse("next"), Intent::NextPhoto);
         assert_eq!(parse(" clear "), Intent::Clear);
