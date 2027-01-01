@@ -235,10 +235,8 @@ fn remove_old_browser_profiles() {
 }
 
 fn desktop() -> Result<()> {
-    let talk = std::env::var("OLU_WORKSPACE")
-        .ok()
-        .and_then(|value| value.parse().ok())
-        .unwrap_or(workspace::last_workspace()?);
+    let talk = workspace::last_workspace()?;
+    workspace::remember(talk);
     workspace::focus(talk)?;
     remove_old_browser_profiles();
     grok::ensure_local();
@@ -640,6 +638,9 @@ fn handle_http(
         }
         let mut view = serde_json::to_value(session.view()).unwrap_or_else(|_| serde_json::json!({}));
         view["seq"] = serde_json::json!(watch::state_seq());
+        if let Some(id) = workspace::held() {
+            view["last_slot"] = serde_json::json!(workspace::slot_of(id));
+        }
         (
             "200 OK",
             serde_json::to_string(&view).unwrap_or_else(|_| "{}".into()),
@@ -695,8 +696,7 @@ fn handle_http(
             .parse::<i64>()
             .unwrap_or(0);
         if (1..=10).contains(&slot) {
-            if let Ok(last) = workspace::last_workspace() {
-                let id = last - 10 + slot;
+            if let Ok(id) = workspace::workspace_for_slot(slot) {
                 let _ = workspace::focus(id);
             }
         }
