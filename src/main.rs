@@ -21,6 +21,7 @@ mod theme;
 mod tts;
 mod float;
 mod hypr;
+mod interaction;
 mod video;
 mod watch;
 mod workspace;
@@ -287,6 +288,7 @@ fn close_running_desktop() -> bool {
 }
 
 fn desktop() -> Result<()> {
+    crate::interaction::write("desktop-start", "talk desktop opening");
     block_quit_signals();
     watch_quit_signal();
     if let Ok(previous) = workspace::active_workspace() {
@@ -511,8 +513,20 @@ fn listen(session: Shared, hear_tx: mpsc::Sender<HearJob>) {
             continue;
         };
         let _ = std::fs::write(paths::runtime_dir().join("mic"), &device);
-        if let Err(_err) = listen_once(&session, &recognizer, &device, &speaking, &hear_tx, &known) {
+        crate::interaction::write(
+            "listen-device",
+            &format!(
+                "{device} external={}",
+                mic::external_present(&sources)
+            ),
+        );
+        if let Err(err) = listen_once(&session, &recognizer, &device, &speaking, &hear_tx, &known) {
+            crate::interaction::write("listen-stopped", &err.to_string());
             if mic::device_gen() == seen {
+                crate::interaction::write(
+                    "listen-waiting",
+                    "microphone read stopped until the input device changes",
+                );
                 mic::wait_device_change(seen);
             }
         }
@@ -528,7 +542,11 @@ fn listen_once(
     known: &[mic::Source],
 ) -> anyhow::Result<()> {
     let mut pcm = mic::connect_pcm()?;
+    crate::interaction::write("mic-connected", device);
     let mut monitor = mic::connect_monitor().ok();
+    if monitor.is_none() {
+        crate::interaction::write("monitor-missing", "speaker monitor did not connect");
+    }
     let mut asr = tinyasr::Session::new(&recognizer.models, &["en"], Default::default());
     let mut playback_asr = tinyasr::Session::new(&recognizer.models, &["en"], Default::default());
     let mut playback_tail = playback::PlaybackTail::new();
@@ -550,7 +568,13 @@ fn listen_once(
                 return Ok(());
             }
         }
-        let chunk = mic::read_pcm(&mut pcm, 1600)?;
+        let chunk = match mic::read_pcm(&mut pcm, 1600) {
+            Ok(chunk) => chunk,
+            Err(err) => {
+                crate::interaction::write("mic-read-failed", &err.to_string());
+                return Err(err);
+            }
+        };
         let played = match monitor.as_mut() {
             Some(stream) => mic::read_pcm(stream, 1600).unwrap_or_else(|_| vec![0.0; 1600]),
             None => vec![0.0; 1600],
@@ -599,6 +623,12 @@ fn listen_once(
             continue;
         }
         if mic::chunk_level(&chunk) > 0.08 {
+            if !heard_voice {
+                crate::interaction::write(
+                    "hearing",
+                    &format!("level {:.3}", mic::chunk_level(&chunk)),
+                );
+            }
             last_voice = Instant::now();
             heard_voice = true;
             session.set_mode("listening");
@@ -612,6 +642,7 @@ fn listen_once(
                         .collect::<Vec<_>>()
                         .join(" ");
                     if !text.trim().is_empty() {
+                        crate::interaction::write("recognized-words", text.trim());
                         if !turn.is_empty() {
                             turn.push(' ');
                         }
@@ -636,14 +667,22 @@ fn listen_once(
             heard_voice = false;
             asr = tinyasr::Session::new(&recognizer.models, &["en"], Default::default());
             if heard_own_voice(&text) || session.password_open() {
+                let reason = if session.password_open() {
+                    "password"
+                } else {
+                    "own-voice"
+                };
+                crate::interaction::write("ignored", &format!("{reason} {text}"));
                 continue;
             }
             if video_up && command_from_playback(recognizer, &text, &playback_turn, &playback_tail) {
                 let _ = std::fs::write(paths::runtime_dir().join("heard-ignored"), &text);
+                crate::interaction::write("ignored", &format!("playback {text}"));
                 session.set_mode("listening");
                 continue;
             }
             let _ = std::fs::write(paths::runtime_dir().join("heard"), &text);
+            crate::interaction::write("heard", &text);
             // Thinking eyes are the visible sign that the turn was accepted.
             session.set_mode("thinking");
             let _ = hear_tx.send(HearJob::Text {

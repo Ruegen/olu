@@ -358,7 +358,9 @@ pub fn meter_loop() -> Result<()> {
             continue;
         };
         let _ = std::fs::write(runtime.join("mic"), &device);
-        if let Err(_err) = meter_once(&device, live, &known, &pcm_tx, &monitor_tx) {
+        crate::interaction::write("meter-device", &format!("{device} external={live}"));
+        if let Err(err) = meter_once(&device, live, &known, &pcm_tx, &monitor_tx) {
+            crate::interaction::write("meter-stopped", &err.to_string());
             write_meter(live, 0.0);
             if device_gen() == seen {
                 wait_device_change(seen);
