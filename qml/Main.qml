@@ -401,8 +401,6 @@ Window {
             id: youtube
             anchors.fill: parent
             visible: root.youtubeVideo && root.videoPath.length > 0 && root.videoState !== "stopped"
-            opacity: 0
-            url: visible ? root.videoPath : "about:blank"
             backgroundColor: "#000000"
             settings.javascriptEnabled: true
             settings.playbackRequiresUserGesture: false
@@ -431,19 +429,42 @@ Window {
         }
     }
 
-    function youtubeCommand(script) {
-        if (root.youtubeVideo)
-            youtube.runJavaScript(script);
+    function youtubeHtml(embed) {
+        // YouTube needs a Referer. loadHtml with a base URL supplies it.
+        return "<!doctype html><html><head><meta charset=\"utf-8\">"
+            + "<meta name=\"referrer\" content=\"strict-origin-when-cross-origin\">"
+            + "<style>html,body,iframe{margin:0;padding:0;width:100%;height:100%;border:0;background:#000;overflow:hidden}</style>"
+            + "</head><body><iframe id=\"ytplayer\" src=\"" + embed + "\" "
+            + "allow=\"accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; fullscreen\" "
+            + "allowfullscreen referrerpolicy=\"strict-origin-when-cross-origin\"></iframe></body></html>";
+    }
+
+    function showYoutube() {
+        if (root.youtubeVideo && root.videoPath.length > 0 && root.videoState !== "stopped")
+            youtube.loadHtml(root.youtubeHtml(root.videoPath), "https://olu.local/");
+        else
+            youtube.url = "about:blank";
+    }
+
+    function youtubeCommand(func) {
+        if (!root.youtubeVideo)
+            return;
+        youtube.runJavaScript(
+            "var f=document.getElementById('ytplayer');"
+            + "if(f&&f.contentWindow)f.contentWindow.postMessage(JSON.stringify({event:'command',func:'"
+            + func + "',args:[]}), '*');"
+        );
     }
 
     onVideoStateChanged: {
         if (root.youtubeVideo) {
-            if (!root.videoPath || root.videoState === "stopped")
-                youtubeCommand("var p=document.getElementById('movie_player'); if(p&&p.stopVideo)p.stopVideo(); var v=document.querySelector('video'); if(v){v.pause();}");
-            else if (root.videoState === "playing")
-                youtubeCommand("var p=document.getElementById('movie_player'); if(p&&p.playVideo)p.playVideo(); var v=document.querySelector('video'); if(v){v.muted=" + (root.state.video_muted === true ? "true" : "false") + "; v.play();}");
+            if (!root.videoPath || root.videoState === "stopped") {
+                youtubeCommand("stopVideo");
+                youtube.url = "about:blank";
+            } else if (root.videoState === "playing")
+                youtubeCommand("playVideo");
             else if (root.videoState === "paused")
-                youtubeCommand("var p=document.getElementById('movie_player'); if(p&&p.pauseVideo)p.pauseVideo(); var v=document.querySelector('video'); if(v){v.pause();}");
+                youtubeCommand("pauseVideo");
         } else if (!root.videoPath)
             clip.stop();
         else if (root.videoState === "playing")
@@ -460,9 +481,12 @@ Window {
             clip.stop();
             youtube.url = "about:blank";
             root.videoFullscreen = false;
-        }
+        } else if (root.youtubeVideo)
+            root.showYoutube();
         videoFrame.visible = root.videoPath.length > 0 && root.videoState !== "stopped";
     }
+
+    onYoutubeVideoChanged: if (root.youtubeVideo) root.showYoutube()
 
     Repeater {
         model: root.articles
