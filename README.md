@@ -8,7 +8,7 @@ Omi is the character on that desktop. Omi is who you talk to. The desktop is Olu
 
 ## What it does
 
-Olu uses the last workspace on the focused monitor. The other desktops stay as they are.
+Olu uses the desktop after the others on the focused monitor. The bar always shows desktops 1 through 5, so Olu starts on 6. If another desktop 7 is open, Olu moves to 8. The other desktops stay as they are.
 
 You speak, and the reply is spoken with the Heart voice. Speech is recognized on this computer. The recognized text goes to Grok.
 
@@ -31,7 +31,7 @@ cargo build --release
 install -Dm755 target/release/olu ~/.local/bin/olu
 ```
 
-Bind Super+Alt+M to `olu toggle`. The talk desktop is always the last workspace on the focused monitor.
+Bind Super+Alt+M to `olu toggle`. The talk desktop stays the last workspace on the focused monitor.
 
 Speech models: Telegram TinyASR `en-fa` and Silero VAD. Spoken voice: Kokoro Heart (`af_heart`). The voice tries the GPU first. If that GPU path cannot run the model, Heart still speaks from a CPU fallback so a reply is heard.
 
