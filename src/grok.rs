@@ -127,6 +127,141 @@ fn local_reply(prompt: &str) -> Result<String> {
     Ok(text)
 }
 
+/// Ask Grok what to show in the play area and where. The display is not a fixed layout.
+pub fn choose_scene(request: &str) -> Result<String> {
+    let prompt = format!(
+         "The screen is a playground. You choose what to show and where, within the rules. Reply with JSON only, no markdown.\n\
+         Rules:\n\
+         - Use the play area: x 0.04 to 0.96, y 0.14 to 0.92. Keep y at least 0.14.\n\
+         - Do not overlap items. Leave a little space between separate groups. Marks that belong together may sit near each other.\n\
+         - Do not cover the lower-left corner where Olu sits small.\n\
+         - The playground is not limited to articles, diagrams, or weather. Show whatever the request needs.\n\
+         - You may use any kind name. Include text, an image path, or a shape when that helps. You may set motion to drift or none.\n\
+         - Small marks are allowed, down to about 0.02 of the screen, as long as each item stays inside the play area.\n\
+         - Do not use a fixed layout for any subject. Invent the display that best conveys the answer.\n\
+         - If you need current facts, use web search. Do not run shell commands.\n\
+         - Reply with the JSON object only. Do not write any sentence before or after it.\n\
+         JSON shape: {{\"items\":[{{\"kind\":\"text\",\"text\":\"Monday 24\",\"shape\":\"\",\"image\":\"\",\"motion\":\"none\",\"x\":0.10,\"y\":0.22,\"width\":0.16,\"height\":0.10}}]}}\n\
+         Request: {request}"
+    );
+    let reply = scene_reply(&prompt)?;
+    note_route("grok-4.7 scene");
+    Ok(reply)
+}
+
+/// Ask Grok where a reply or other text should sit in the play area.
+pub fn choose_text_place(text: &str) -> Result<String> {
+    let prompt = format!(
+        "You are placing one piece of text in Olu's play area. You decide the place. Reply with JSON only, no markdown.\n\
+         Rules:\n\
+         - x, y, and width are fractions of the screen, from 0 to 1.\n\
+         - Keep y at least 0.14 so the text is not against the top marks.\n\
+         - Keep the text inside x 0.04 to 0.96 and y 0.14 to 0.92.\n\
+         - Do not cover the lower-left corner where Olu sits.\n\
+         JSON shape: {{\"x\":0.34,\"y\":0.42,\"width\":0.36}}\n\
+         Text: {text}"
+    );
+    let reply = reasoning_with_tools(&prompt)?;
+    note_route("grok-4.7 layout");
+    Ok(reply)
+}
+
+/// Ask Grok which articles to show and where they go. The caller checks the rules.
+pub fn choose_article_layout(articles: &[crate::browse::Article]) -> Result<String> {
+    let mut prompt = String::from(
+        "You are placing items in Olu's play area. The play area is the open screen. You decide the places. After you inspect the images, reply with JSON only, no markdown and no other sentences.\n\
+         Rules:\n\
+         - Choose 3 or 4 articles from the list, by index.\n\
+         - Place each one yourself with x, y, and width as fractions of the screen, from 0 to 1.\n\
+         - Keep y at least 0.14 so nothing sits against the top marks.\n\
+         - Keep every item inside x 0.04 to 0.96 and y 0.14 to 0.92.\n\
+         - Leave clear space between items. Do not overlap them.\n\
+         - Do not place an item over the lower-left corner, where Olu sits small: x under 0.20 and y over 0.78.\n\
+         - image_side is left or right: the corner of the text where the image sits. Text wraps beside the image and continues under it.\n\
+         - Open each image file and judge it. If an image is unworthy or too blurry, set use_image to false and show that article as text only.\n\
+         - Prefer articles whose images are worth showing.\n\
+         JSON shape: {\"articles\":[{\"index\":0,\"x\":0.08,\"y\":0.20,\"width\":0.40,\"image_side\":\"left\",\"use_image\":true}]}\n\
+         Articles:\n",
+    );
+    for (index, article) in articles.iter().enumerate() {
+        prompt.push_str(&format!(
+            "{index}: image_file={} text={}\n",
+            if article.image.is_empty() {
+                "none".to_string()
+            } else {
+                article.image.clone()
+            },
+            article.text
+        ));
+    }
+    let text = reasoning_with_tools(&prompt)?;
+    note_route("grok-4.7 layout");
+    Ok(text)
+}
+
+fn scene_reply(prompt: &str) -> Result<String> {
+    let out = Command::new("grok")
+        .args([
+            "-m",
+            REASONING_MODEL,
+            "--reasoning-effort",
+            "high",
+            "-p",
+            prompt,
+            "--output-format",
+            "plain",
+            "--max-turns",
+            "20",
+            "--permission-mode",
+            "dontAsk",
+            "--no-memory",
+            "--no-subagents",
+        ])
+        .output()
+        .context("start grok")?;
+    if !out.status.success() {
+        let err = String::from_utf8_lossy(&out.stderr);
+        anyhow::bail!("grok failed: {err}");
+    }
+    let text = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    if text.is_empty() {
+        anyhow::bail!("grok returned no text");
+    }
+    Ok(text)
+}
+
+fn reasoning_with_tools(prompt: &str) -> Result<String> {
+    let out = Command::new("grok")
+        .args([
+            "-m",
+            REASONING_MODEL,
+            "--reasoning-effort",
+            "high",
+            "-p",
+            prompt,
+            "--disable-web-search",
+            "--output-format",
+            "plain",
+            "--max-turns",
+            "20",
+            "--permission-mode",
+            "dontAsk",
+            "--no-memory",
+            "--no-subagents",
+        ])
+        .output()
+        .context("start grok")?;
+    if !out.status.success() {
+        let err = String::from_utf8_lossy(&out.stderr);
+        anyhow::bail!("grok failed: {err}");
+    }
+    let text = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    if text.is_empty() {
+        anyhow::bail!("grok returned no text");
+    }
+    Ok(text)
+}
+
 fn reasoning_reply(prompt: &str) -> Result<String> {
     let out = Command::new("grok")
         .args([
