@@ -2,3 +2,6 @@
 /dest
 *.wav
 .olutest
+*.log
+*.log.*
+interaction.log

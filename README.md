@@ -4,8 +4,6 @@ Olu is a talk desktop for Omarchy. It is the desktop the agent uses: a quiet the
 
 Omi is the character on that desktop. Omi is who you talk to. The desktop is Olu. The character represents the agent, and shows whether it is listening, thinking, or speaking.
 
-![Olu talk desktop with Omi in the center](docs/olu.png)
-
 ## What it does
 
 Olu uses the desktop after the others on the focused monitor. The bar always shows desktops 1 through 5, so Olu starts on 6. If another desktop 7 is open, Olu moves to 8. The other desktops stay as they are.
