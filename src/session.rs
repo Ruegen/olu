@@ -296,6 +296,7 @@ impl Session {
             inner.view.text = line.to_string();
         }
         let _ = std::fs::write(crate::paths::runtime_dir().join("last-spoken"), line);
+        crate::interaction::write("speech-start", line);
         let spoken = {
             let voice = self.voice.lock().expect("voice");
             match voice.as_ref() {
@@ -318,17 +319,20 @@ impl Session {
                 let _ = std::fs::write(crate::paths::runtime_dir().join("last-voice"), &backend);
                 let played = self.player.play_with_progress(&samples, 24_000, |_progress| {});
                 if let Err(err) = played {
+                    crate::interaction::write("speech-failed", &err.to_string());
                     self.note_failure(&err.to_string());
                     let mut inner = self.inner.lock().expect("session");
                     inner.view.voice_down = true;
                     inner.view.mode = "idle".into();
                     inner.view.text = "Voice is down.\nCheck the speakers, then say try again.".into();
                 } else {
+                    crate::interaction::write("speech-done", line);
                     let mut inner = self.inner.lock().expect("session");
                     inner.view.text = line.to_string();
                 }
             }
             Err(err) => {
+                crate::interaction::write("speech-failed", &err.to_string());
                 self.note_failure(&err.to_string());
                 let mut inner = self.inner.lock().expect("session");
                 inner.view.voice_down = true;
@@ -340,7 +344,9 @@ impl Session {
     }
 
     pub fn hear(&self, text: &str) -> String {
+        crate::interaction::write("reply-start", text);
         let reply = self.hear_now(text);
+        crate::interaction::write("reply", &reply);
         crate::watch::bump_state();
         reply
     }
