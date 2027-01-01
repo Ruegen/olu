@@ -13,6 +13,7 @@ pub struct View {
     pub name: String,
     pub mode: String,
     pub text: String,
+    pub articles: Vec<String>,
     pub reaction: String,
     pub voice_down: bool,
     pub bouncing: bool,
@@ -33,6 +34,7 @@ struct Inner {
     last_failure: Option<String>,
     previous_workspace: Option<i64>,
     mic_pick: bool,
+    settings_open: bool,
 }
 
 pub struct Session {
@@ -58,6 +60,7 @@ impl Session {
                     } else {
                         String::new()
                     },
+                    articles: Vec::new(),
                     reaction: String::new(),
                     voice_down,
                     bouncing: false,
@@ -75,6 +78,7 @@ impl Session {
                 last_failure: None,
                 previous_workspace: crate::workspace::active_workspace().ok(),
                 mic_pick: false,
+                settings_open: false,
             }),
             player: Player::new(),
             voice: Mutex::new(voice),
@@ -156,6 +160,7 @@ impl Session {
             let mut inner = self.inner.lock().expect("session");
             inner.view.mode = "idle".into();
             inner.view.text.clear();
+            inner.view.articles.clear();
         }
         self.player.begin_talk();
         self.speak_answer(&line);
@@ -262,6 +267,9 @@ impl Session {
                 inner.view.reaction.clear();
                 inner.view.bouncing = false;
                 inner.view.password = false;
+                inner.settings_open = false;
+                inner.mic_pick = false;
+                inner.view.articles.clear();
                 inner.view.text = if inner.view.voice_down {
                     "Voice is down.\nCheck the speakers, then say try again.".into()
                 } else {
@@ -283,7 +291,7 @@ impl Session {
                 inner.view.mode = "idle".into();
                 inner.view.text.clone()
             }
-            Intent::Settings => self.offer_mics(),
+            Intent::Settings => self.open_settings(),
             Intent::TakeNote => {
                 let mut inner = self.inner.lock().expect("session");
                 inner.view.mode = "listening".into();
@@ -320,10 +328,14 @@ impl Session {
                 self.inner.lock().expect("session").view.text.clear();
                 reply
             }
-            Intent::Browse(query) => {
-                self.talk(&format!("Summarize this for reading aloud, briefly: {query}"))
-            }
+            Intent::Browse(query) => self.collect_page(&query),
             Intent::Talk(line) => {
+                if self.inner.lock().expect("session").settings_open {
+                    return self.change_setting(&line);
+                }
+                if crate::browse::wants_collection(&line) {
+                    return self.collect_page(&line);
+                }
                 if self.inner.lock().expect("session").mic_pick {
                     return self.choose_mic(&line);
                 }
@@ -346,6 +358,76 @@ impl Session {
                 self.talk(&line)
             }
         }
+    }
+
+    fn collect_page(&self, request: &str) -> String {
+        {
+            let mut inner = self.inner.lock().expect("session");
+            inner.view.mode = "working".into();
+            inner.view.text = "Collecting.".into();
+        }
+        match crate::browse::collect_articles(request) {
+            Ok(cards) => {
+                let text = cards.join("\n");
+                let spoken = "Here is the news.";
+                self.speak_answer(spoken);
+                let mut inner = self.inner.lock().expect("session");
+                inner.view.mode = "listening".into();
+                inner.view.text.clear();
+                inner.view.articles = cards;
+                text
+            }
+            Err(err) => {
+                let message = err.to_string();
+                let mut inner = self.inner.lock().expect("session");
+                inner.view.mode = "confused".into();
+                inner.view.text = message.clone();
+                message
+            }
+        }
+    }
+
+    fn open_settings(&self) -> String {
+        let list = settings_list();
+        {
+            let mut inner = self.inner.lock().expect("session");
+            inner.settings_open = true;
+            inner.mic_pick = false;
+            inner.view.mode = "listening".into();
+            inner.view.text = list.clone();
+        }
+        let spoken = "Which setting?";
+        self.speak_answer(spoken);
+        self.inner.lock().expect("session").view.text = list;
+        spoken.into()
+    }
+
+    fn change_setting(&self, line: &str) -> String {
+        let lower = line.to_ascii_lowercase();
+        let Some((from, to)) = split_change(&lower) else {
+            let list = settings_list();
+            self.inner.lock().expect("session").view.text = list.clone();
+            return list;
+        };
+        let result = if from.contains("mic") {
+            apply_mic_change(&to)
+        } else if from.contains("voice") {
+            apply_voice_change(&to)
+        } else {
+            Err(format!("I do not have a setting called {from}."))
+        };
+        let spoken = match result {
+            Ok(message) => message,
+            Err(message) => message,
+        };
+        {
+            let mut inner = self.inner.lock().expect("session");
+            inner.settings_open = false;
+            inner.view.mode = "listening".into();
+            inner.view.text = spoken.clone();
+        }
+        self.speak_answer(&spoken);
+        spoken
     }
 
     fn offer_mics(&self) -> String {
@@ -409,6 +491,7 @@ impl Session {
             // The turn is finished. Thinking eyes stay up until speech starts.
             inner.view.mode = "thinking".into();
             inner.view.reaction.clear();
+            inner.view.articles.clear();
             inner.history.clone()
         };
         match grok::reply(&history, line) {
@@ -532,6 +615,91 @@ fn spoken_text(text: &str) -> String {
         .join(" ")
 }
 
+fn settings_list() -> String {
+    let mic = current_mic_label();
+    let voice = current_voice_label();
+    format!("Microphone: {mic}\nVoice: {voice}")
+}
+
+fn current_mic_label() -> String {
+    let sources = crate::mic::capture_sources().unwrap_or_default();
+    let chosen = crate::mic::chosen_name();
+    sources
+        .iter()
+        .find(|source| chosen.as_deref() == Some(source.name.as_str()))
+        .or_else(|| sources.iter().find(|source| !source.name.contains("monitor")))
+        .map(|source| short_label(&source.label))
+        .unwrap_or_else(|| "none".into())
+}
+
+fn current_voice_label() -> String {
+    let chosen = std::fs::read_to_string(crate::paths::runtime_dir().join("voice-choice"))
+        .unwrap_or_else(|_| crate::name::VOICE.to_string());
+    voice_name(chosen.trim())
+}
+
+fn voice_name(id: &str) -> String {
+    match id {
+        "af_heart" | "heart" => "Heart".into(),
+        other => other.to_string(),
+    }
+}
+
+fn short_label(label: &str) -> String {
+    label
+        .replace("Analog Stereo", "Analog")
+        .split(" Controller ")
+        .last()
+        .unwrap_or(label)
+        .trim()
+        .to_string()
+}
+
+fn split_change(line: &str) -> Option<(String, String)> {
+    let cleaned = line
+        .trim()
+        .trim_start_matches("please ")
+        .trim_start_matches("change ");
+    let (from, to) = cleaned.split_once(" to ")?;
+    let from = from.trim().trim_start_matches("the ").trim_start_matches("my ");
+    let to = to.trim();
+    if from.is_empty() || to.is_empty() {
+        None
+    } else {
+        Some((from.to_string(), to.to_string()))
+    }
+}
+
+fn apply_mic_change(wanted: &str) -> Result<String, String> {
+    let sources = crate::mic::capture_sources().map_err(|err| err.to_string())?;
+    let found = sources.iter().find(|source| {
+        let label = source.label.to_ascii_lowercase();
+        let short = short_label(&source.label).to_ascii_lowercase();
+        label.contains(wanted) || short.contains(wanted) || wanted.contains(&short)
+    });
+    let Some(source) = found else {
+        return Err(format!("No microphone matches {wanted}."));
+    };
+    crate::mic::choose(&source.name).map_err(|err| err.to_string())?;
+    Ok(format!("Microphone is {}.", short_label(&source.label)))
+}
+
+fn apply_voice_change(wanted: &str) -> Result<String, String> {
+    let id = if wanted.contains("heart") {
+        "af_heart"
+    } else {
+        wanted
+    };
+    let pack = crate::paths::model_dir().join(format!("kokoro/voices/{id}.bin"));
+    if !pack.exists() {
+        return Err(format!("Voice {wanted} is not installed."));
+    }
+    std::fs::create_dir_all(crate::paths::runtime_dir()).map_err(|err| err.to_string())?;
+    std::fs::write(crate::paths::runtime_dir().join("voice-choice"), id)
+        .map_err(|err| err.to_string())?;
+    Ok(format!("Voice is {}.", voice_name(id)))
+}
+
 fn wants_mic_change(line: &str) -> bool {
     let lower = line.to_ascii_lowercase();
     lower.contains("change the mic")
@@ -647,6 +815,69 @@ mod tests {
             std::env::remove_var("OLU_TEST_REPLY");
             std::env::remove_var("OLU_SILENT");
         }
+    }
+
+    #[test]
+    fn news_collection_does_not_refuse_and_shows_article_text() {
+        let _guard = ENV_LOCK.lock().unwrap_or_else(|err| err.into_inner());
+        unsafe {
+            std::env::set_var("OLU_SILENT", "1");
+        }
+        let session = Session::new(crate::theme::Theme::load());
+        let reply = session.hear("Collect the news from news.com.au.");
+        let shown = session.view().articles.join("\n");
+        unsafe {
+            std::env::remove_var("OLU_SILENT");
+        }
+        assert!(
+            !crate::browse::looks_like_refusal(&reply),
+            "Olu refused the news request: {reply}"
+        );
+        assert!(
+            !crate::browse::looks_like_refusal(&shown),
+            "the reading area showed a refusal: {shown}"
+        );
+        assert!(
+            session.view().articles.len() >= 2 && shown.len() > 80,
+            "news collection returned no article text: {shown}"
+        );
+    }
+
+    #[test]
+    fn change_my_settings_lists_choices_and_accepts_a_change() {
+        let _guard = ENV_LOCK.lock().unwrap_or_else(|err| err.into_inner());
+        unsafe {
+            std::env::set_var("OLU_SILENT", "1");
+        }
+        let previous = std::fs::read_to_string(crate::paths::runtime_dir().join("mic-choice")).ok();
+        let session = Session::new(crate::theme::Theme::load());
+        let prompt = session.hear("change my settings");
+        assert_eq!(prompt, "Which setting?");
+        let list = session.view().text.clone();
+        assert!(list.contains("Microphone:"), "settings list missing microphone: {list}");
+        assert!(list.contains("Voice:"), "settings list missing voice: {list}");
+        let mic = list
+            .lines()
+            .find(|line| line.starts_with("Microphone:"))
+            .unwrap()
+            .trim_start_matches("Microphone:")
+            .trim()
+            .to_string();
+        assert_ne!(mic, "none", "no microphone was available to change");
+        let changed = session.hear(&format!("change microphone to {mic}"));
+        let stored = std::fs::read_to_string(crate::paths::runtime_dir().join("mic-choice"))
+            .unwrap_or_default();
+        if let Some(previous) = previous {
+            let _ = std::fs::write(crate::paths::runtime_dir().join("mic-choice"), previous);
+        }
+        unsafe {
+            std::env::remove_var("OLU_SILENT");
+        }
+        assert!(
+            changed.to_ascii_lowercase().contains("microphone"),
+            "setting change did not apply: {changed}"
+        );
+        assert!(!stored.trim().is_empty(), "microphone choice was not saved");
     }
 
     #[test]
