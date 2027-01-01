@@ -260,9 +260,9 @@ Window {
             required property var modelData
             readonly property bool hasImage: !!(modelData.image)
             readonly property bool imageRight: modelData.image_side === "right"
-            readonly property int imageWidth: 180
-            readonly property int imageHeight: 128
-            readonly property int imageGap: 14
+            readonly property int imageWidth: Math.round(Math.min(articleItem.width * 0.42, root.width * 0.24))
+            readonly property int imageHeight: Math.round(articleItem.imageWidth * 0.72)
+            readonly property int imageGap: Math.round(root.width * 0.012)
             width: Math.round((modelData.width || 0.30) * root.width)
             height: Math.max(hasImage ? imageHeight : 0, lineColumn.implicitHeight)
             x: Math.round((modelData.x || 0) * root.width)
@@ -273,7 +273,7 @@ Window {
             FontMetrics {
                 id: articleMetrics
                 font.family: root.systemFont
-                font.pixelSize: 28
+                font.pixelSize: Math.max(18, Math.round(root.height / 26))
             }
 
             Image {
@@ -284,7 +284,10 @@ Window {
                 anchors.left: articleItem.imageRight ? undefined : parent.left
                 anchors.right: articleItem.imageRight ? parent.right : undefined
                 anchors.top: parent.top
-                fillMode: Image.PreserveAspectCrop
+                fillMode: Image.PreserveAspectFit
+                smooth: true
+                mipmap: true
+                asynchronous: false
                 source: articleItem.hasImage ? ("file://" + articleItem.modelData.image) : ""
             }
 
@@ -302,7 +305,7 @@ Window {
                         wrapMode: Text.NoWrap
                         color: root.foregroundColor
                         font.family: root.systemFont
-                        font.pixelSize: 28
+                        font.pixelSize: Math.max(18, Math.round(root.height / 26))
                         text: modelData.text
                     }
                 }
@@ -348,29 +351,80 @@ Window {
             readonly property bool hasShape: !!(modelData.shape)
             readonly property bool lineShape: modelData.shape === "line"
             Text {
-                visible: !!(modelData.text) && !hasShape
+                visible: !!(modelData.text) && !hasShape && !(modelData.image)
                 anchors.fill: parent
                 wrapMode: Text.WordWrap
                 color: root.foregroundColor
                 font.family: root.systemFont
-                font.pixelSize: 24
+                font.pixelSize: Math.max(18, Math.min(Math.round(parent.height * 0.42), Math.round(root.height / 16)))
                 text: modelData.text || ""
             }
             Image {
                 visible: !!(modelData.image)
                 anchors.fill: parent
                 fillMode: Image.PreserveAspectFit
+                smooth: true
+                mipmap: true
                 source: modelData.image ? ("file://" + modelData.image) : ""
             }
-            Rectangle {
+            Canvas {
+                id: mark
+                anchors.fill: parent
                 visible: hasShape && !lineShape
-                anchors.centerIn: parent
-                width: modelData.shape === "circle" ? Math.min(parent.width, parent.height) : parent.width
-                height: modelData.shape === "circle" ? Math.min(parent.width, parent.height) : parent.height
-                radius: modelData.shape === "circle" ? width / 2 : 0
-                color: root.accentColor
-                opacity: 0.35
-                border.width: 0
+                onPaint: {
+                    const ctx = getContext("2d");
+                    ctx.reset();
+                    ctx.clearRect(0, 0, width, height);
+                    ctx.fillStyle = root.accentColor;
+                    ctx.strokeStyle = root.accentColor;
+                    ctx.lineWidth = Math.max(2, Math.round(root.height / 360));
+                    const shape = modelData.shape;
+                    if (shape === "circle" || shape === "sun" || shape === "moon") {
+                        const r = Math.min(width, height) * 0.32;
+                        const cx = width / 2;
+                        const cy = height / 2;
+                        ctx.beginPath();
+                        ctx.arc(cx, cy, r, 0, Math.PI * 2);
+                        ctx.fill();
+                        if (shape === "sun") {
+                            for (let i = 0; i < 8; i++) {
+                                const a = i * Math.PI / 4;
+                                ctx.beginPath();
+                                ctx.moveTo(cx + Math.cos(a) * r * 1.25, cy + Math.sin(a) * r * 1.25);
+                                ctx.lineTo(cx + Math.cos(a) * r * 1.7, cy + Math.sin(a) * r * 1.7);
+                                ctx.stroke();
+                            }
+                        }
+                        if (shape === "moon") {
+                            ctx.globalCompositeOperation = "destination-out";
+                            ctx.beginPath();
+                            ctx.arc(cx + r * 0.45, cy - r * 0.1, r * 0.82, 0, Math.PI * 2);
+                            ctx.fill();
+                            ctx.globalCompositeOperation = "source-over";
+                        }
+                    } else if (shape === "cloud") {
+                        const r = Math.min(width, height) * 0.28;
+                        ctx.beginPath();
+                        ctx.arc(width * 0.36, height * 0.58, r, 0, Math.PI * 2);
+                        ctx.fill();
+                        ctx.beginPath();
+                        ctx.arc(width * 0.54, height * 0.44, r * 1.2, 0, Math.PI * 2);
+                        ctx.fill();
+                        ctx.beginPath();
+                        ctx.arc(width * 0.72, height * 0.58, r, 0, Math.PI * 2);
+                        ctx.fill();
+                        ctx.fillRect(width * 0.36, height * 0.58, width * 0.36, r);
+                    } else if (shape === "drop") {
+                        ctx.beginPath();
+                        ctx.moveTo(width / 2, height * 0.12);
+                        ctx.quadraticCurveTo(width * 0.86, height * 0.55, width / 2, height * 0.88);
+                        ctx.quadraticCurveTo(width * 0.14, height * 0.55, width / 2, height * 0.12);
+                        ctx.fill();
+                    } else {
+                        ctx.strokeRect(2, 2, width - 4, height - 4);
+                    }
+                }
+                Component.onCompleted: requestPaint()
             }
             Rectangle {
                 visible: lineShape

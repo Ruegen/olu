@@ -2,6 +2,7 @@ mod asr;
 mod browse;
 mod checks;
 mod defaults;
+mod grid;
 mod grok;
 mod intent;
 mod mic;
@@ -10,6 +11,7 @@ mod name;
 mod noise;
 mod notes;
 mod paths;
+mod place;
 mod player;
 mod session;
 mod theme;
@@ -34,6 +36,16 @@ fn main() -> Result<()> {
     match args.next().as_deref() {
         Some("workspace") => {
             println!("{}", workspace::last_workspace()?);
+        }
+        Some("grid") => {
+            let started = std::time::Instant::now();
+            if args.next().as_deref() == Some("check") {
+                let raw = std::io::read_to_string(std::io::stdin()).unwrap_or_default();
+                println!("{}", grid::check_placement(&raw));
+            } else {
+                println!("{}", grid::tool_json());
+            }
+            eprintln!("grid_ms {}", started.elapsed().as_millis());
         }
         Some("say") => {
             let text = args.collect::<Vec<_>>().join(" ");
