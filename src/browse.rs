@@ -32,6 +32,7 @@ pub struct SceneItem {
     pub image: String,
     pub shape: String,
     pub motion: String,
+    pub image_side: String,
     pub x: f32,
     pub y: f32,
     pub width: f32,

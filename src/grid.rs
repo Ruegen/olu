@@ -92,6 +92,8 @@ pub fn tool_json() -> String {
             "a photo or picture may use the full grid, as long as it stays fully visible and clear of Olu",
             "do not leave a wide empty margin around a small stack of photos or pictures",
             "text needs at least 2 columns by 1 row, and more rows when the words need them",
+            "a written document can be one readable text window, with a picture on the same page when the request asks for one",
+            "keep a document balanced: words and any picture stay fully visible, with room to read",
             "space text so each line can be read: leave at least one empty cell between separate text pieces",
             "do not overlap ordinary items",
             "a chart or diagram may overlap other pieces, including labels and marks drawn on it",

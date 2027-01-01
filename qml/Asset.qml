@@ -32,6 +32,9 @@ Window {
     readonly property bool videoKind: spec.kind === "video"
     readonly property bool plateKind: spec.kind === "shadow"
     readonly property bool mediaKind: spec.media === true || !!(spec.image) || videoKind || plateKind
+    readonly property bool documentKind: !!(spec.text) && !videoKind && !plateKind && !(spec.shape)
+    readonly property bool splitDocument: documentKind && !!(spec.image)
+    readonly property bool imageOnRight: spec.image_side === "right"
 
     function readSpec() {
         if (!specPath)
@@ -181,8 +184,16 @@ Window {
         }
 
         Rectangle {
+            id: page
+            visible: root.documentKind
+            anchors.fill: parent
+            anchors.margins: 10
+            color: root.spec.panel || "#202927"
+        }
+
+        Rectangle {
             id: photoPlate
-            visible: picture.visible
+            visible: picture.visible && !root.splitDocument
             x: picture.x + (picture.width - picture.paintedWidth) / 2
             y: picture.y + (picture.height - picture.paintedHeight) / 2
             width: picture.paintedWidth > 0 ? picture.paintedWidth : picture.width
@@ -193,10 +204,10 @@ Window {
         Image {
             id: picture
             visible: !!(root.spec.image) && !root.videoKind && !root.plateKind
-            x: root.padLeft
-            y: root.padTop
-            width: Math.max(1, parent.width - root.padLeft - root.padRight)
-            height: Math.max(1, parent.height - root.padTop - root.padBottom)
+            x: root.splitDocument ? (root.imageOnRight ? parent.width * 0.52 : 28) : root.padLeft
+            y: root.splitDocument ? 28 : root.padTop
+            width: root.splitDocument ? Math.max(1, parent.width * 0.42) : Math.max(1, parent.width - root.padLeft - root.padRight)
+            height: root.splitDocument ? Math.max(1, parent.height - 56) : Math.max(1, parent.height - root.padTop - root.padBottom)
             fillMode: Image.PreserveAspectFit
             smooth: true
             mipmap: true
@@ -219,15 +230,17 @@ Window {
         }
 
         Text {
-            visible: !!(root.spec.text) && !(root.spec.image) && !(root.spec.shape) && !root.videoKind && !root.plateKind
-            x: 8
-            y: 8
-            width: parent.width - 16
-            height: parent.height - 16
+            visible: root.documentKind
+            x: root.splitDocument ? (root.imageOnRight ? 32 : parent.width * 0.50) : 32
+            y: 24
+            width: root.splitDocument ? Math.max(1, parent.width * 0.44) : Math.max(1, parent.width - 64)
+            height: Math.max(1, parent.height - 48)
             wrapMode: Text.WordWrap
+            clip: true
             color: root.spec.foreground || "#ddd6bf"
             font.family: root.spec.font || "DejaVu Sans Mono"
-            font.pixelSize: Math.max(20, Math.min(Math.round(parent.height * 0.28), 36))
+            font.pixelSize: root.splitDocument || (root.spec.text || "").length > 280 ? 18 : ((root.spec.text || "").length > 80 ? 20 : Math.max(20, Math.min(Math.round(parent.height * 0.22), 32)))
+            lineHeight: 1.25
             text: root.spec.text || ""
         }
 
