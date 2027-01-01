@@ -316,9 +316,14 @@ Window {
                 root.micLive = next.live === true;
                 root.micMissing = !root.micLive;
                 root.micLevel = Number(next.level) || 0;
-                if (next.seq)
+                if (next.seq !== undefined && next.seq !== null)
                     root.micSeq = next.seq;
             } catch (err) {
+                // A bad body must not be asked for again until the mic changes.
+                const header = xhr.getResponseHeader("X-Olu-Seq");
+                if (header === null || header === "")
+                    return;
+                root.micSeq = Number(header);
             }
             root.pullMic();
         };
