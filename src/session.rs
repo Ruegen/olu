@@ -396,6 +396,7 @@ impl Session {
             }
             Intent::Settings => self.open_settings(),
             Intent::Integration(request) => self.change_integrations(&request),
+            Intent::UseIntegration(request) => self.use_integration(&request),
             Intent::TakeNote => {
                 let mut inner = self.inner.lock().expect("session");
                 inner.view.mode = "listening".into();
@@ -415,7 +416,6 @@ impl Session {
                 };
                 inner.view.text.clone()
             }
-            Intent::Email => self.email(),
             Intent::Password => {
                 let mut inner = self.inner.lock().expect("session");
                 inner.view.password = true;
@@ -748,6 +748,56 @@ impl Session {
         spoken.into()
     }
 
+    fn use_integration(&self, request: &str) -> String {
+        let installed = crate::settings::integrations();
+        if installed.is_empty() {
+            let spoken = "No integration is added.";
+            {
+                let mut inner = self.inner.lock().expect("session");
+                inner.view.mode = "listening".into();
+                inner.view.text = spoken.into();
+            }
+            self.speak_answer(spoken);
+            return spoken.into();
+        }
+        {
+            let mut inner = self.inner.lock().expect("session");
+            inner.view.mode = "working".into();
+            inner.view.text = "Looking.".into();
+        }
+        if std::env::var_os("OLU_TEST_REPLY").is_none() {
+            self.speak_answer("I will use the added integration.");
+        }
+        match crate::grok::use_integration(request, &installed).and_then(|raw| parse_scene(&raw)) {
+            Ok(items) => {
+                let spoken = "Here it is.";
+                self.speak_answer(spoken);
+                let mut inner = self.inner.lock().expect("session");
+                inner.view.mode = "listening".into();
+                inner.view.text.clear();
+                inner.view.articles.clear();
+                inner.view.scene = items.clone();
+                drop(inner);
+                crate::youtube_view::stop();
+                if let Err(err) = crate::float::show_scene(&items) {
+                    let message = err.to_string();
+                    let mut inner = self.inner.lock().expect("session");
+                    inner.view.mode = "confused".into();
+                    inner.view.text = message.clone();
+                    return message;
+                }
+                spoken.into()
+            }
+            Err(err) => {
+                let message = err.to_string();
+                let mut inner = self.inner.lock().expect("session");
+                inner.view.mode = "confused".into();
+                inner.view.text = message.clone();
+                message
+            }
+        }
+    }
+
     fn change_integrations(&self, request: &str) -> String {
         {
             let mut inner = self.inner.lock().expect("session");
@@ -899,40 +949,6 @@ impl Session {
                 }
                 self.note_failure(&message);
                 message
-            }
-        }
-    }
-
-    fn email(&self) -> String {
-        {
-            let mut inner = self.inner.lock().expect("session");
-            inner.view.mode = "working".into();
-        }
-        let cli = "/home/ruegen/.local/share/omamail/bin/omamail";
-        if !std::path::Path::new(cli).exists() {
-            let mut inner = self.inner.lock().expect("session");
-            inner.view.text = "Would you like to choose an email client?".into();
-            return inner.view.text.clone();
-        }
-        let out = std::process::Command::new(cli)
-            .args(["list", "--json"])
-            .output();
-        match out {
-            Ok(out) if out.status.success() => {
-                let text = String::from_utf8_lossy(&out.stdout);
-                {
-                    let mut inner = self.inner.lock().expect("session");
-                    inner.view.text = text.chars().take(280).collect();
-                }
-                let spoken = "Here is the mail.";
-                self.speak_answer(spoken);
-                self.inner.lock().expect("session").view.mode = "idle".into();
-                spoken.into()
-            }
-            _ => {
-                let mut inner = self.inner.lock().expect("session");
-                inner.view.text = "Would you like to choose an email client?".into();
-                inner.view.text.clone()
             }
         }
     }

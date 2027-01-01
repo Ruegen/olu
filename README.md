@@ -14,7 +14,7 @@ You speak, and the reply is spoken with the Heart voice. Speech is recognized on
 
 You do not press Enter. Say stop to interrupt a reply. Say clear to close what is on the screen and return to the empty talk desktop.
 
-Say a request such as "add the mail integration" and the agent looks on this computer for a matching MCP server or CLI, then adds it under Settings, Integrations. None are built in. Change those settings with `olu settings`.
+Say a request such as "add the mail integration" and the agent looks on this computer for a matching MCP server or CLI, then adds it under Settings, Integrations. None are built in. Change those settings with `olu settings`. After that, a request such as "check email" uses the added integration, and Olu shows the result on the desktop.
 
 When you ask to see something, Olu opens it in a floating window over the talk desktop: photos, a diagram, a chart, a video, or a written piece such as a letter. The video plays in its own window. The windows have no title bar and no border. Say next to bring the next photo forward. A written page can also hold a picture when that belongs with the words. The layout is chosen for the request, not from a fixed template.
 
