@@ -942,10 +942,13 @@ fn parse_scene(raw: &str) -> anyhow::Result<Vec<crate::browse::SceneItem>> {
         let (x, y, width, height) = scene_rect(item);
         let (x, y, width, height) = fit_piece(x, y, width, height)?;
         check_scene_item(x, y, width, height, &scene)?;
+        let kind = item["kind"].as_str().unwrap_or("text").to_string();
+        let image = scene_image(item["image"].as_str().unwrap_or(""), scene.len());
         scene.push(crate::browse::SceneItem {
-            kind: item["kind"].as_str().unwrap_or("text").to_string(),
+            media: crate::browse::piece_is_media(&kind, &image),
+            kind,
             text: item["text"].as_str().unwrap_or("").to_string(),
-            image: scene_image(item["image"].as_str().unwrap_or(""), scene.len()),
+            image,
             shape: item["shape"].as_str().unwrap_or("").to_string(),
             motion: item["motion"].as_str().unwrap_or("none").to_string(),
             x,
@@ -982,6 +985,7 @@ fn parse_photos(raw: &str, photos: &[String]) -> anyhow::Result<Vec<crate::brows
         scene.push(crate::browse::SceneItem {
             kind: "image".into(),
             text: String::new(),
+            media: crate::browse::piece_is_media("image", &image),
             image,
             shape: String::new(),
             motion: String::new(),

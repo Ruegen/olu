@@ -149,6 +149,7 @@ pub fn choose_scene(request: &str) -> Result<String> {
          {place_rule}\
          - Shapes the screen can draw: circle, rect, line, cloud, drop, sun, moon. Use an image path when a picture should show.\n\
          - For a diagram, make your own SVG. Put the SVG markup in the image field, or a path to an SVG file. Theme colors are optional for an imported diagram. That is not a hard rule.\n\
+         - The desktop adds the drop shadow to media. Do not ask for a shadow or describe how to draw one.\n\
          - Finish the diagram in this reply. If a lookup takes too long, draw a short labeled example instead of stopping without JSON.\n\
          JSON shape: {{\"items\":[{{\"kind\":\"text\",\"text\":\"Monday 24\",\"shape\":\"\",\"image\":\"\",\"motion\":\"none\",\"col\":1,\"row\":1,\"col_span\":3,\"row_span\":1}}]}}\n\
          Request: {request}"

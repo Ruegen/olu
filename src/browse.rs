@@ -37,6 +37,28 @@ pub struct SceneItem {
     pub width: f32,
     pub height: f32,
     pub z: i32,
+    /// Pictures, video, diagrams, and graphs. The desktop shadows these on its own.
+    pub media: bool,
+}
+
+/// A placed piece is media when it is a picture or a named visual asset.
+pub fn piece_is_media(kind: &str, image: &str) -> bool {
+    if !image.trim().is_empty() {
+        return true;
+    }
+    matches!(
+        kind.trim().to_ascii_lowercase().as_str(),
+        "image"
+            | "video"
+            | "diagram"
+            | "graph"
+            | "chart"
+            | "svg"
+            | "media"
+            | "picture"
+            | "photo"
+            | "illustration"
+    )
 }
 
 /// The play area is the open screen below the top marks. Placement inside it is not fixed.
@@ -483,6 +505,15 @@ mod tests {
             pictured.count() >= 1,
             "no article image was downloaded: {cards:?}"
         );
+    }
+
+    #[test]
+    fn media_pieces_are_recognized_without_a_shadow_request() {
+        assert!(super::piece_is_media("text", "/tmp/chart.svg"));
+        assert!(super::piece_is_media("diagram", ""));
+        assert!(super::piece_is_media("graph", ""));
+        assert!(!super::piece_is_media("text", ""));
+        assert!(!super::piece_is_media("shape", ""));
     }
 
     #[test]
