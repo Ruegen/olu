@@ -160,7 +160,7 @@ pub fn choose_scene(request: &str) -> Result<String> {
          - The playground is not limited to articles, diagrams, or weather. Show whatever the request needs.\n\
          - You may use any kind name. Include text, an image path, or a shape when that helps. You may set motion to drift or none.\n\
          - Small marks are allowed, down to about 0.02 of the screen, as long as each item stays inside the play area.\n\
-         - A picture should fill the open play area so it can be read without squinting: at least 8 columns by 6 rows, preferably about 10 by 6. Do not leave a wide empty margin around a small picture.\n\
+         - A picture, diagram, or other media piece should fill the open desktop. Leave only the top marks, the Olu icon, and the drop shadow. Do not leave a wide empty margin around the asset.\n\
          - Do not use a fixed layout for any subject. Invent the display that best conveys the answer.\n\
          - News articles are separate pieces. One subject, such as weather, is one organized display: keep related facts together and aligned. Do not scatter one subject like news articles.\n\
          - If you need current facts, use web search. Do not run shell commands.\n\
@@ -202,8 +202,8 @@ pub fn choose_photo_layout(photos: &[String]) -> Result<String> {
     let _ = crate::grid::tool_json();
     let mut prompt = String::from(
         "Place these photos on Olu's grid. Read /run/user/1000/olu/grid.json once. Do not search the repo. Reply with JSON only.\n\
-         Overlap is allowed. Make a loose stack that uses the open desktop. Make each photo large enough to read without squinting: at least 8 columns by 6 rows, preferably about 10 by 6.\n\
-         Do not leave a wide empty margin around a small stack. Offset the photos across the play area so the stack fills the open screen.\n\
+         Overlap is allowed. Fill the open desktop with each photo. Leave only the top marks, the Olu icon, and the drop shadow.\n\
+         Do not leave a wide empty margin around the photos. Offset the photos a little so more than one photo stays visible.\n\
          Keep every photo fully on the screen. Do not cover or clip Olu. Leave columns 0-1 and rows 6-7 empty.\n\
          JSON shape: {\"items\":[{\"kind\":\"image\",\"image\":\"/path.jpg\",\"col\":1,\"row\":0,\"col_span\":10,\"row_span\":6}]}\n\
          Photos:\n",

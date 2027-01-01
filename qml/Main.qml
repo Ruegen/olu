@@ -129,8 +129,8 @@ Window {
             : ((clip.implicitWidth > 1 && clip.implicitHeight > 1)
                 ? clip.implicitWidth / clip.implicitHeight
                 : 16 / 9);
-        const edge = 24;
-        const top = 36;
+        const edge = 12;
+        const top = Math.round(root.height * root.playTop);
         const right = root.width - edge - root.shadowPadRight;
         const screenBottom = root.height - edge - root.shadowPadBottom;
         const oluRight = omi.x + omi.width + root.oluGap;
