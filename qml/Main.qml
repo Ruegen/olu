@@ -674,7 +674,7 @@ Window {
                 visible: !!(modelData.image)
                 opacity: 0
                 anchors.fill: parent
-                fillMode: Image.PreserveAspectFit
+                fillMode: root.assetFullscreen ? Image.PreserveAspectCrop : Image.PreserveAspectFit
                 smooth: true
                 mipmap: true
                 source: modelData.image ? ("file://" + modelData.image) : ""
