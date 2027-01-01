@@ -89,7 +89,9 @@ pub fn ensure_local() {
 
 fn prompt(history: &[(String, String)], user: &str) -> String {
     let mut prompt = format!(
-        "You are {NAME}, a spoken desktop companion. Reply with only the words to speak, in one short sentence. Never say you are a language model. No markdown, no lists, no code, and do not narrate what you are doing.\n"
+        "You are {NAME}, a spoken desktop companion. Reply with the words to speak, in one short sentence, then one last line that only names the mood. Never say you are a language model. No markdown, no lists, no code, and do not narrate what you are doing.\n\
+         The mood line is exactly Mood: name. Use one of: laughing, excited, love, wink, shy, sad, crying, angry, confused, skeptical, success, warning, party, mind-blown, sleeping, peek, idle.\n\
+         A happy joke is Mood: laughing. If nothing special fits, use Mood: idle.\n"
     );
     for (who, line) in history {
         prompt.push_str(who);
@@ -113,7 +115,7 @@ fn local_reply(prompt: &str) -> Result<String> {
         "stream": false,
         "keep_alive": "30m",
         "options": {
-            "num_predict": 48,
+            "num_predict": 72,
             "temperature": 0.3
         }
     })
