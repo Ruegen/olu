@@ -60,25 +60,36 @@ Window {
     readonly property real playTop: 0.14
     readonly property real playBottom: 0.92
     readonly property int oluGap: 20
-    readonly property int videoShadowDrop: 18
+    // Light comes from the left, so the shadow falls right and a little down.
+    // Soft elevation: modest offset, wide blur, low opacity, darker tint of the desktop.
+    readonly property int shadowShiftX: 10
+    readonly property int shadowShiftY: 6
+    readonly property real shadowBlur: 1.0
+    readonly property real shadowOpacity: 0.38
+    readonly property int shadowBlurMax: 48
+    readonly property string shadowTint: "#0b100f"
+    readonly property int shadowPadLeft: 32
+    readonly property int shadowPadTop: 32
+    readonly property int shadowPadRight: 68
+    readonly property int shadowPadBottom: 60
 
     function fitPiece(px, py, pw, ph) {
         const left = Math.round(root.width * root.playLeft);
-        const right = Math.round(root.width * root.playRight);
+        const right = Math.round(root.width * root.playRight) - root.shadowPadRight;
         const top = Math.round(root.height * root.playTop);
-        const bottom = Math.round(root.height * root.playBottom);
-        let x = Math.max(left, Math.round(px));
-        let y = Math.max(top, Math.round(py));
-        let w = Math.max(1, Math.min(Math.round(pw), right - x));
-        let h = Math.max(1, Math.min(Math.round(ph), bottom - y));
+        const bottom = Math.round(root.height * root.playBottom) - root.shadowPadBottom;
+        let w = Math.max(1, Math.min(Math.round(pw), right - left));
+        let h = Math.max(1, Math.min(Math.round(ph), bottom - top));
+        let x = Math.max(left, Math.min(Math.round(px), right - w));
+        let y = Math.max(top, Math.min(Math.round(py), bottom - h));
         if (root.articleMode) {
             const ol = omi.x - root.oluGap;
-            const ot = omi.y - root.oluGap;
+            const ot = omi.y - root.oluGap - root.shadowPadBottom;
             const oright = omi.x + omi.width + root.oluGap;
-            const overlap = x < oright && x + w > ol && y + h > ot && y < omi.y + omi.height + root.oluGap;
-            if (overlap && y < ot)
+            const overlap = x < oright && x + w + root.shadowPadRight > ol && y + h + root.shadowPadBottom > ot && y < omi.y + omi.height + root.oluGap;
+            if (overlap && y < ot && ot - y >= 24)
                 h = Math.max(1, Math.min(h, ot - y));
-            if (x < oright && x + w > ol && y + h > ot) {
+            if (x < oright && x + w + root.shadowPadRight > ol && y + h + root.shadowPadBottom > ot) {
                 x = Math.max(x, Math.round(oright));
                 w = Math.max(1, right - x);
             }
@@ -88,6 +99,53 @@ Window {
         if (y + h > bottom)
             h = Math.max(1, bottom - y);
         return { x: x, y: y, w: w, h: h };
+    }
+
+    function fitAspect(maxX, maxY, maxW, maxH, aspect) {
+        let w = Math.max(1, maxW);
+        let h = w / aspect;
+        if (h > maxH) {
+            h = Math.max(1, maxH);
+            w = h * aspect;
+        }
+        return {
+            x: Math.round(maxX),
+            y: Math.round(maxY),
+            w: Math.round(w),
+            h: Math.round(h)
+        };
+    }
+
+    function fitVideo() {
+        // Fill the desktop. Keep the top marks, the corner icon, and the shadow clear.
+        const aspect = (clip.implicitWidth > 1 && clip.implicitHeight > 1)
+            ? clip.implicitWidth / clip.implicitHeight
+            : 16 / 9;
+        const edge = 24;
+        const top = 36;
+        const right = root.width - edge - root.shadowPadRight;
+        const screenBottom = root.height - edge - root.shadowPadBottom;
+        const oluRight = omi.x + omi.width + root.oluGap;
+        const oluTop = omi.y - root.oluGap - root.shadowPadBottom;
+        const above = fitAspect(edge, top, right - edge, Math.max(1, oluTop - top), aspect);
+        const beside = fitAspect(oluRight, top, Math.max(1, right - oluRight), Math.max(1, screenBottom - top), aspect);
+        return (beside.w * beside.h >= above.w * above.h) ? beside : above;
+    }
+
+    component LiftShadow: MultiEffect {
+        required property Item liftSource
+        source: liftSource
+        anchors.fill: liftSource
+        visible: liftSource.opacity > 0 || liftSource.visible
+        shadowEnabled: true
+        shadowBlur: root.shadowBlur
+        shadowOpacity: root.shadowOpacity
+        shadowHorizontalOffset: root.shadowShiftX
+        shadowVerticalOffset: root.shadowShiftY
+        shadowColor: root.shadowTint
+        blurMax: root.shadowBlurMax
+        autoPaddingEnabled: false
+        paddingRect: Qt.rect(-root.shadowPadLeft, -root.shadowPadTop, root.shadowPadLeft + root.shadowPadRight, root.shadowPadTop + root.shadowPadBottom)
     }
 
     function readEndpoint() {
@@ -294,12 +352,7 @@ Window {
 
     Rectangle {
         id: videoFrame
-        readonly property var fitted: root.fitPiece(
-            root.width * 0.06,
-            root.height * 0.14,
-            root.width * 0.88,
-            Math.max(160, omi.y - root.height * 0.14 - root.oluGap - root.videoShadowDrop)
-        )
+        readonly property var fitted: root.fitVideo()
         x: fitted.x
         y: fitted.y
         width: fitted.w
@@ -312,6 +365,7 @@ Window {
             id: clip
             anchors.fill: parent
             anchors.margins: 0
+            opacity: 0
             source: root.videoPath ? ("file://" + root.videoPath) : ""
             muted: root.state.video_muted === true
             fillMode: VideoOutput.PreserveAspectFit
@@ -319,15 +373,8 @@ Window {
             onVisibleChanged: if (visible && root.videoState === "playing") play()
         }
 
-        MultiEffect {
-            anchors.fill: clip
-            source: clip
-            shadowEnabled: true
-            shadowBlur: 0.8
-            shadowOpacity: 0.55
-            shadowHorizontalOffset: 0
-            shadowVerticalOffset: 18
-            shadowColor: "#000000"
+        LiftShadow {
+            liftSource: clip
         }
 
         Text {
@@ -376,7 +423,7 @@ Window {
             height: Math.min(contentHeight, fitted.h)
             x: fitted.x
             y: fitted.y
-            clip: true
+            clip: false
             opacity: root.articleMode ? 1 : 0
             Behavior on opacity { NumberAnimation { duration: 450; easing.type: Easing.Linear } }
 
@@ -389,6 +436,7 @@ Window {
             Image {
                 id: articleImage
                 visible: articleItem.hasImage
+                opacity: 0
                 width: articleItem.imageWidth
                 height: articleItem.imageHeight
                 anchors.left: articleItem.imageRight ? undefined : parent.left
@@ -399,6 +447,11 @@ Window {
                 mipmap: true
                 asynchronous: false
                 source: articleItem.hasImage ? ("file://" + articleItem.modelData.image) : ""
+            }
+
+            LiftShadow {
+                visible: articleItem.hasImage
+                liftSource: articleImage
             }
 
             Column {
@@ -462,7 +515,7 @@ Window {
             y: fitted.y
             width: fitted.w
             height: fitted.h
-            clip: true
+            clip: !(modelData.image)
             z: modelData.z || 0
             opacity: root.articleMode ? 1 : 0
 
@@ -478,12 +531,18 @@ Window {
                 text: modelData.text || ""
             }
             Image {
+                id: sceneImage
                 visible: !!(modelData.image)
+                opacity: 0
                 anchors.fill: parent
                 fillMode: Image.PreserveAspectFit
                 smooth: true
                 mipmap: true
                 source: modelData.image ? ("file://" + modelData.image) : ""
+            }
+            LiftShadow {
+                visible: !!(modelData.image)
+                liftSource: sceneImage
             }
             Canvas {
                 id: mark
