@@ -68,6 +68,7 @@ pub fn show(source: &str, muted: bool, fullscreen: bool) -> Result<()> {
     } else {
         args.push(watch);
     }
+    crate::hypr::forget(TITLE);
     let child = Command::new("mpv")
         .args(&args)
         .stdin(Stdio::null())
