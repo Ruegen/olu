@@ -137,11 +137,66 @@ fn wake_sink(target: &str) {
     let _ = pactl(&["suspend-sink", target, "0"]);
 }
 
-/// HDMI on this desk stays suspended until sound is already playing.
-/// A silent stream keeps the speakers awake so the first word is not cut off.
-pub fn keep_desk_speakers_awake() -> Result<std::process::Child> {
+/// Holds the HISENSE speakers awake for as long as Olu is on the talk desktop.
+/// A one-time unsuspend is not enough: HDMI goes back to sleep, and the first
+/// word of the next reply is lost.
+pub struct SpeakerHold {
+    stop: Arc<AtomicBool>,
+    child: Arc<std::sync::Mutex<Option<std::process::Child>>>,
+}
+
+impl SpeakerHold {
+    pub fn start() -> Result<Self> {
+        let stop = Arc::new(AtomicBool::new(false));
+        let child = Arc::new(std::sync::Mutex::new(None));
+        spawn_silent_stream(&child)?;
+        let watch_stop = stop.clone();
+        let watch_child = child.clone();
+        std::thread::spawn(move || {
+            while !watch_stop.load(Ordering::SeqCst) {
+                let dead = {
+                    let mut slot = watch_child.lock().expect("speaker hold");
+                    match slot.as_mut() {
+                        Some(proc) => proc.try_wait().ok().flatten().is_some(),
+                        None => true,
+                    }
+                };
+                if dead && !watch_stop.load(Ordering::SeqCst) {
+                    let _ = spawn_silent_stream(&watch_child);
+                }
+                let target = desktop_sink();
+                let state = pactl(&["list", "short", "sinks"]).unwrap_or_default();
+                let sleeping = state.lines().any(|line| {
+                    line.contains(&target) && line.contains("SUSPENDED")
+                });
+                if sleeping {
+                    wake_sink(&target);
+                    let _ = spawn_silent_stream(&watch_child);
+                }
+                std::thread::sleep(Duration::from_millis(400));
+            }
+        });
+        Ok(Self { stop, child })
+    }
+
+    pub fn stop(&self) {
+        self.stop.store(true, Ordering::SeqCst);
+        if let Some(mut child) = self.child.lock().expect("speaker hold").take() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
+}
+
+fn spawn_silent_stream(
+    slot: &Arc<std::sync::Mutex<Option<std::process::Child>>>,
+) -> Result<()> {
     let target = desktop_sink();
     wake_sink(&target);
+    if let Some(mut old) = slot.lock().expect("speaker hold").take() {
+        let _ = old.kill();
+        let _ = old.wait();
+    }
     let mut child = std::process::Command::new("pw-play")
         .args([
             "--target",
@@ -173,7 +228,8 @@ pub fn keep_desk_speakers_awake() -> Result<std::process::Child> {
             }
         });
     }
-    Ok(child)
+    *slot.lock().expect("speaker hold") = Some(child);
+    Ok(())
 }
 
 fn desktop_sink() -> String {
