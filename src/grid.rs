@@ -292,10 +292,11 @@ mod tests {
         let (x, y, width, height) = cell_rect(2.0, 0.0, 4.0, 3.0);
         let (nx, ny, nw, nh) = enlarge_image(x, y, width, height);
         let (min_w, min_h) = image_min_size();
-        let (_, _, pref_w, pref_h) = cell_rect(0.0, 0.0, IMAGE_PREF_COLS, IMAGE_PREF_ROWS);
         assert!(nw + 0.001 >= min_w && nh + 0.001 >= min_h);
-        assert!(nw + 0.001 >= pref_w && nh + 0.001 >= pref_h);
         assert!(nw > width && nh > height);
+        let (ox, _, ow, _) = cell_rect(4.0, 0.0, 8.0, 6.0);
+        let (kx, _, kw, _) = enlarge_image(ox, 0.14, ow, min_h);
+        assert!((kx - ox).abs() < 0.001 && (kw - ow).abs() < 0.001, "an already large photo was moved");
         let fitted = crate::browse::clamp_piece(nx, ny, nw, nh).expect("grown photo fits");
         assert!(crate::browse::piece_is_clear(fitted.0, fitted.1, fitted.2, fitted.3));
         assert!(fitted.2 + 0.01 >= min_w && fitted.3 + 0.01 >= min_h);
@@ -308,17 +309,17 @@ pub fn image_min_size() -> (f32, f32) {
     (width, height)
 }
 
-/// Grow a photo or picture toward the preferred span when the agent still placed it small.
+/// Grow a photo or picture to the minimum readable span when the agent still placed it small.
+/// Photos already at that size keep their own place, so a stack can stay offset across the desktop.
 pub fn enlarge_image(x: f32, y: f32, width: f32, height: f32) -> (f32, f32, f32, f32) {
     let (min_w, min_h) = image_min_size();
-    let (_, _, pref_w, pref_h) = cell_rect(0.0, 0.0, IMAGE_PREF_COLS, IMAGE_PREF_ROWS);
-    let mut width = if width + 0.001 < pref_w.max(min_w) {
-        width.max(pref_w)
+    let mut width = if width + 0.001 < min_w {
+        min_w
     } else {
         width
     };
-    let mut height = if height + 0.001 < pref_h.max(min_h) {
-        height.max(pref_h)
+    let mut height = if height + 0.001 < min_h {
+        min_h
     } else {
         height
     };
