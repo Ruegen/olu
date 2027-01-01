@@ -260,24 +260,80 @@ Window {
     Repeater {
         model: root.articles
         delegate: Item {
+            id: articleItem
             required property int index
-            required property string modelData
+            required property var modelData
             readonly property var slot: root.articleSlots[index] || root.articleSlots[0]
-            width: Math.min(460, root.width * 0.36)
-            height: articleLabel.implicitHeight
+            readonly property bool hasImage: !!(modelData.image)
+            readonly property int imageWidth: 128
+            readonly property int imageHeight: 92
+            readonly property int imageGap: 14
+            width: Math.min(500, root.width * 0.38)
+            height: Math.max(hasImage ? imageHeight : 0, lineColumn.implicitHeight)
             x: Math.round(slot.x * root.width)
             y: Math.round(slot.y * root.height)
             opacity: root.articleMode ? 1 : 0
             Behavior on opacity { NumberAnimation { duration: 450; easing.type: Easing.Linear } }
 
-            Text {
-                id: articleLabel
-                width: parent.width
-                wrapMode: Text.WordWrap
-                color: root.foregroundColor
+            FontMetrics {
+                id: articleMetrics
                 font.family: root.systemFont
                 font.pixelSize: 28
-                text: modelData
+            }
+
+            Image {
+                id: articleImage
+                visible: articleItem.hasImage
+                width: articleItem.imageWidth
+                height: articleItem.imageHeight
+                anchors.left: parent.left
+                anchors.top: parent.top
+                fillMode: Image.PreserveAspectCrop
+                source: articleItem.hasImage ? ("file://" + articleItem.modelData.image) : ""
+            }
+
+            Column {
+                id: lineColumn
+                width: parent.width
+                spacing: 2
+                Repeater {
+                    model: articleItem.wrappedLines(articleItem.modelData.text || "")
+                    Text {
+                        required property var modelData
+                        width: lineColumn.width
+                        leftPadding: modelData.beside ? (articleItem.imageWidth + articleItem.imageGap) : 0
+                        wrapMode: Text.NoWrap
+                        color: root.foregroundColor
+                        font.family: root.systemFont
+                        font.pixelSize: 28
+                        text: modelData.text
+                    }
+                }
+            }
+
+            function wrappedLines(text) {
+                const words = String(text).split(/\s+/).filter(Boolean);
+                const lines = [];
+                let line = "";
+                let y = 0;
+                const lineHeight = articleMetrics.height + 2;
+                const narrow = articleItem.width - articleItem.imageWidth - articleItem.imageGap;
+                function limit() {
+                    return articleItem.hasImage && y < articleItem.imageHeight ? narrow : articleItem.width;
+                }
+                for (let i = 0; i < words.length; i++) {
+                    const trial = line ? (line + " " + words[i]) : words[i];
+                    if (line && articleMetrics.advanceWidth(trial) > limit()) {
+                        lines.push({ text: line, beside: articleItem.hasImage && y < articleItem.imageHeight });
+                        y += lineHeight;
+                        line = words[i];
+                    } else {
+                        line = trial;
+                    }
+                }
+                if (line)
+                    lines.push({ text: line, beside: articleItem.hasImage && y < articleItem.imageHeight });
+                return lines;
             }
         }
     }

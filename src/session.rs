@@ -13,7 +13,7 @@ pub struct View {
     pub name: String,
     pub mode: String,
     pub text: String,
-    pub articles: Vec<String>,
+    pub articles: Vec<crate::browse::Article>,
     pub reaction: String,
     pub voice_down: bool,
     pub bouncing: bool,
@@ -368,7 +368,11 @@ impl Session {
         }
         match crate::browse::collect_articles(request) {
             Ok(cards) => {
-                let text = cards.join("\n");
+                let text = cards
+                    .iter()
+                    .map(|card| card.text.as_str())
+                    .collect::<Vec<_>>()
+                    .join("\n");
                 let spoken = "Here is the news.";
                 self.speak_answer(spoken);
                 let mut inner = self.inner.lock().expect("session");
@@ -825,7 +829,13 @@ mod tests {
         }
         let session = Session::new(crate::theme::Theme::load());
         let reply = session.hear("Collect the news from news.com.au.");
-        let shown = session.view().articles.join("\n");
+        let shown = session
+            .view()
+            .articles
+            .iter()
+            .map(|card| card.text.as_str())
+            .collect::<Vec<_>>()
+            .join("\n");
         unsafe {
             std::env::remove_var("OLU_SILENT");
         }
