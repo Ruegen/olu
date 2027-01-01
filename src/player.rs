@@ -158,8 +158,7 @@ impl SpeakerHold {
         let stop = Arc::new(AtomicBool::new(false));
         let child = Arc::new(std::sync::Mutex::new(None));
         crate::mic::start_device_watch();
-        spawn_silent_stream(&child)?;
-        wait_until_hdmi_ready(&child)?;
+        wait_until_speakers_ready(&child)?;
         let watch_stop = stop.clone();
         let watch_child = child.clone();
         let death_child = child.clone();
@@ -206,18 +205,25 @@ impl SpeakerHold {
                         None => true,
                     }
                 };
-                if dead && !watch_stop.load(Ordering::SeqCst) {
+                let target = desktop_sink();
+                if target.is_empty() {
+                    crate::mic::wait_device_change(seen);
+                    continue;
+                }
+                if sink_needs_hold(&target) && dead && !watch_stop.load(Ordering::SeqCst) {
                     let _ = spawn_silent_stream(&watch_child);
                     crate::mic::note_stop_wake();
                 }
-                let target = desktop_sink();
                 let state = pactl(&["list", "short", "sinks"]).unwrap_or_default();
                 let sleeping = state.lines().any(|line| {
                     line.contains(&target) && line.contains("SUSPENDED")
                 });
-                if sleeping {
+                if sink_needs_hold(&target) && sleeping {
                     wake_sink(&target);
                     let _ = spawn_silent_stream(&watch_child);
+                }
+                if !sink_suspended(&target) {
+                    let _ = std::fs::write(crate::paths::runtime_dir().join("speakers-ready"), "1");
                 }
                 if watch_stop.load(Ordering::SeqCst) {
                     break;
@@ -251,9 +257,9 @@ fn stream_alive(slot: &Arc<std::sync::Mutex<Option<std::process::Child>>>) -> bo
     }
 }
 
-/// Wake the HDMI sink and wait until PipeWire reports it is no longer asleep
-/// and the silent stream is running. The wait is the sink event, not a timer.
-pub fn wait_until_hdmi_ready(
+/// Wait until a speaker that is actually present can play. HDMI is used only
+/// while it is the sink that remains. The wait is the sink event, not a timer.
+pub fn wait_until_speakers_ready(
     slot: &Arc<std::sync::Mutex<Option<std::process::Child>>>,
 ) -> Result<()> {
     crate::mic::start_device_watch();
@@ -261,21 +267,26 @@ pub fn wait_until_hdmi_ready(
         let seen = crate::mic::device_gen();
         let target = desktop_sink();
         if target.is_empty() {
-            anyhow::bail!("no speaker sink");
+            crate::mic::wait_device_change(seen);
+            continue;
         }
-        if sink_suspended(&target) || !stream_alive(slot) {
+        if sink_needs_hold(&target) && (sink_suspended(&target) || !stream_alive(slot)) {
             wake_sink(&target);
             if !stream_alive(slot) {
-                spawn_silent_stream(slot)?;
+                let _ = spawn_silent_stream(slot);
             }
         }
-        if !sink_suspended(&target) && stream_alive(slot) {
+        if !sink_suspended(&target) && (!sink_needs_hold(&target) || stream_alive(slot)) {
             let _ = std::fs::write(crate::paths::runtime_dir().join("speakers-ready"), "1");
             crate::watch::bump_state();
             return Ok(());
         }
         crate::mic::wait_device_change(seen);
     }
+}
+
+fn sink_needs_hold(target: &str) -> bool {
+    target.contains("hdmi") || target.contains("HDMI")
 }
 
 fn spawn_silent_stream(
@@ -357,26 +368,41 @@ pub fn playback_sink() -> String {
     desktop_sink()
 }
 
+fn listed_sinks() -> Vec<String> {
+    let Ok(sinks) = pactl(&["list", "short", "sinks"]) else {
+        return Vec::new();
+    };
+    sinks
+        .lines()
+        .filter_map(|line| {
+            let name = line.split('\t').nth(1)?.trim().to_string();
+            if name.is_empty() || name.ends_with(".monitor") {
+                None
+            } else {
+                Some(name)
+            }
+        })
+        .collect()
+}
+
 fn desktop_sink() -> String {
+    let sinks = listed_sinks();
     let default = pactl(&["get-default-sink"]).unwrap_or_default();
     let default = default.trim().to_string();
+    let present = |name: &str| sinks.iter().any(|sink| sink == name);
     // A headset jack is a poor desk speaker. If the default sink belongs to the
     // same device as a capture source, use another sink that does not.
-    if sink_shares_capture_device(&default) {
-        if let Ok(sinks) = pactl(&["list", "short", "sinks"]) {
-            if let Some(other) = sinks.lines().find_map(|line| {
-                let name = line.split('\t').nth(1)?.trim().to_string();
-                if name != default && !sink_shares_capture_device(&name) {
-                    Some(name)
-                } else {
-                    None
-                }
-            }) {
-                return other;
-            }
+    if present(&default) && sink_shares_capture_device(&default) {
+        if let Some(other) = sinks.iter().find(|name| {
+            name.as_str() != default && !sink_shares_capture_device(name)
+        }) {
+            return other.clone();
         }
     }
-    default
+    if present(&default) {
+        return default;
+    }
+    sinks.into_iter().next().unwrap_or_default()
 }
 
 fn sink_shares_capture_device(sink: &str) -> bool {

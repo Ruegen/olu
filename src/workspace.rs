@@ -20,10 +20,23 @@ pub fn remember_monitor(name: &str) {
 
 pub fn talk_monitor() -> String {
     let held = MONITOR.lock().expect("olu monitor").clone();
-    if !held.is_empty() {
+    if !held.is_empty() && monitor_present(&held) {
         return held;
     }
-    focused_monitor_name().unwrap_or_default()
+    let next = focused_monitor_name().unwrap_or_default();
+    if !next.is_empty() {
+        remember_monitor(&next);
+    }
+    next
+}
+
+fn monitor_present(name: &str) -> bool {
+    let Ok(monitors) = hypr_json(&["monitors", "-j"]) else {
+        return false;
+    };
+    monitors.as_array().into_iter().flatten().any(|monitor| {
+        monitor["name"].as_str() == Some(name)
+    })
 }
 
 pub fn remember_return(id: i64) {
