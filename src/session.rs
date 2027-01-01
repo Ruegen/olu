@@ -1061,7 +1061,8 @@ impl Session {
                 if self.abandoned() {
                     return String::new();
                 }
-                let answer = spoken_text(&answer);
+                let (spoken, mood) = mood::split_reply(&answer);
+                let answer = spoken_text(&spoken);
                 if let Err(err) = self.place_reply(&answer) {
                     let message = err.to_string();
                     let mut inner = self.inner.lock().expect("session");
@@ -1074,8 +1075,10 @@ impl Session {
                     inner.history.push(("Person".into(), line.to_string()));
                     inner.history.push((NAME.into(), answer.clone()));
                     inner.view.mode = "thinking".into();
-                    if let Some(reaction) = mood::mood_for_reply(&answer) {
-                        inner.view.reaction = reaction.into();
+                    if let Some(reaction) = mood {
+                        if reaction != "idle" {
+                            inner.view.reaction = reaction.into();
+                        }
                     }
                 }
                 self.speak_lines(&answer);
