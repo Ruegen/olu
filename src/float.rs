@@ -299,19 +299,38 @@ pub fn install_rules() {
     let _ = eval(
         "hl.window_rule({ name = \"olu-asset-qml\", match = { class = \"org.qt-project.qml\", title = \".*olu-asset.*\" }, float = true, border_size = 0, rounding = 0, [\"hyprbars:no_bar\"] = true, tag = \"-omarchy-titlebar\" })",
     );
-    // Inactive windows otherwise render at the desktop opacity, about 0.61, and
-    // stacked photos show through each other. The override is what keeps them
-    // fully opaque. set_prop cannot turn that override on.
+    // Active and inactive desktop opacity must not wash Olu out. The override
+    // keeps each Olu window at 100% while it is not fading. set_prop cannot
+    // turn that override on, so a fade turns the asset rule off and back on.
     let _ = eval(
         "olu_asset_opacity = hl.window_rule({ name = \"olu-asset-opaque\", match = { title = \".*olu-asset.*\" }, opacity = \"1.0 override 1.0 override\" })",
     );
+    let _ = eval(
+        "olu_asset_class_opacity = hl.window_rule({ name = \"olu-asset-class-opaque\", match = { class = \"^olu-asset$\" }, opacity = \"1.0 override 1.0 override\" })",
+    );
+    let _ = eval(
+        "olu_talk_opacity = hl.window_rule({ name = \"olu-talk-opaque\", match = { title = \"^Olu$\" }, opacity = \"1.0 override 1.0 override\" })",
+    );
+    set_opacity_lock(true);
 }
 
 fn set_opacity_lock(on: bool) {
     let flag = if on { "true" } else { "false" };
     let _ = eval(&format!(
-        "if olu_asset_opacity then olu_asset_opacity:set_enabled({flag}) end"
+        "if olu_asset_opacity then olu_asset_opacity:set_enabled({flag}) end; \
+         if olu_asset_class_opacity then olu_asset_class_opacity:set_enabled({flag}) end; \
+         if olu_talk_opacity then olu_talk_opacity:set_enabled(true) end"
     ));
+}
+
+fn keep_opaque(address: &str) {
+    if address.is_empty() {
+        return;
+    }
+    let _ = with_window(
+        address,
+        "hl.dispatch(hl.dsp.window.set_prop({ window = w, prop = \"opacity\", value = \"1\" }));",
+    );
 }
 
 pub fn dress(address: &str) -> Result<()> {
@@ -326,6 +345,7 @@ pub fn dress(address: &str) -> Result<()> {
              hl.dispatch(hl.dsp.window.set_prop({{ window = w, prop = \"decorate\", value = \"0\" }})); \
              hl.dispatch(hl.dsp.window.set_prop({{ window = w, prop = \"border_size\", value = \"0\" }})); \
              hl.dispatch(hl.dsp.window.set_prop({{ window = w, prop = \"rounding\", value = \"0\" }})); \
+             hl.dispatch(hl.dsp.window.set_prop({{ window = w, prop = \"opacity\", value = \"1\" }})); \
              hl.dispatch(hl.dsp.window.alter_zorder({{ mode = \"top\", window = w }}));"
         ),
     )?;
@@ -368,9 +388,11 @@ pub fn raise_all() {
             &address,
             "hl.dispatch(hl.dsp.window.set_prop({ window = w, prop = \"decorate\", value = \"0\" })); \
              hl.dispatch(hl.dsp.window.set_prop({ window = w, prop = \"border_size\", value = \"0\" })); \
-             hl.dispatch(hl.dsp.window.set_prop({ window = w, prop = \"rounding\", value = \"0\" }));",
+             hl.dispatch(hl.dsp.window.set_prop({ window = w, prop = \"rounding\", value = \"0\" })); \
+             hl.dispatch(hl.dsp.window.set_prop({ window = w, prop = \"opacity\", value = \"1\" }));",
         );
     }
+    set_opacity_lock(true);
 }
 
 pub fn fade_address(address: &str, out: bool) {
@@ -393,12 +415,12 @@ pub fn fade_address(address: &str, out: bool) {
         thread::sleep(Duration::from_millis(30));
     }
     if !out {
-        let _ = with_window(
-            address,
-            "hl.dispatch(hl.dsp.window.set_prop({ window = w, prop = \"opacity\", value = \"1\" }));",
-        );
+        keep_opaque(address);
     }
     set_opacity_lock(true);
+    if !out {
+        keep_opaque(address);
+    }
 }
 
 fn keep_olu_fullscreen() {
@@ -460,19 +482,48 @@ pub fn video_rect(fullscreen: bool) -> (i32, i32, i32, i32) {
     content_rect(x, y, w, h, true)
 }
 
-pub fn video_content_rect(fullscreen: bool) -> (i32, i32, i32, i32) {
+/// Size the video window to the picture so the player does not add black bars.
+/// A zero picture size keeps the open canvas until the real size is known.
+pub fn video_picture_rect(fullscreen: bool, picture_w: i32, picture_h: i32) -> (i32, i32, i32, i32) {
     let screen = crate::grid::current_screen();
     let (ox, oy) = monitor_origin();
     if fullscreen {
         return (ox, oy, screen.logical_w, screen.logical_h);
     }
-    let (x, y, w, h) = crate::browse::media_canvas();
+    let (fx, fy, fw, fh) = crate::browse::media_canvas();
+    let x = ox + (fx * screen.logical_w as f32).round() as i32;
+    let y = oy + (fy * screen.logical_h as f32).round() as i32;
+    let w = (fw * screen.logical_w as f32).round() as i32;
+    let h = (fh * screen.logical_h as f32).round() as i32;
+    fit_picture(x, y, w, h, picture_w, picture_h)
+}
+
+pub fn shadow_around(x: i32, y: i32, w: i32, h: i32) -> (i32, i32, i32, i32) {
     (
-        ox + (x * screen.logical_w as f32).round() as i32,
-        oy + (y * screen.logical_h as f32).round() as i32,
-        (w * screen.logical_w as f32).round() as i32,
-        (h * screen.logical_h as f32).round() as i32,
+        x - PAD_LEFT,
+        y - PAD_TOP,
+        w + PAD_LEFT + PAD_RIGHT,
+        h + PAD_TOP + PAD_BOTTOM,
     )
+}
+
+fn fit_picture(
+    x: i32,
+    y: i32,
+    max_w: i32,
+    max_h: i32,
+    picture_w: i32,
+    picture_h: i32,
+) -> (i32, i32, i32, i32) {
+    if picture_w <= 0 || picture_h <= 0 || max_w <= 0 || max_h <= 0 {
+        return (x, y, max_w.max(40), max_h.max(40));
+    }
+    let scale = (max_w as f32 / picture_w as f32).min(max_h as f32 / picture_h as f32);
+    let width = ((picture_w as f32 * scale).round() as i32).clamp(40, max_w);
+    let height = ((picture_h as f32 * scale).round() as i32).clamp(40, max_h);
+    let left = x + (max_w - width) / 2;
+    let top = y + (max_h - height) / 2;
+    (left, top, width, height)
 }
 
 fn monitor_origin() -> (i32, i32) {
@@ -550,5 +601,14 @@ mod tests {
         let (bx, by, bw, bh) = content_rect(0.20, 0.16, 0.50, 0.50, false);
         assert!(x < bx && y < by);
         assert!(w > bw && h > bh);
+    }
+
+    #[test]
+    fn a_wide_canvas_shrinks_to_the_video_picture() {
+        let (x, y, w, h) = fit_picture(100, 40, 960, 400, 960, 540);
+        assert_eq!((w, h), (711, 400));
+        assert_eq!(x, 100 + (960 - 711) / 2);
+        assert_eq!(y, 40);
+        assert!((w as f32 / h as f32 - 960.0 / 540.0).abs() < 0.01);
     }
 }
