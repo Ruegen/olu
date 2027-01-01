@@ -314,7 +314,7 @@ fn desktop() -> Result<()> {
     remove_old_browser_profiles();
     grok::ensure_local();
     let _ = std::fs::remove_file(paths::runtime_dir().join("speakers-ready"));
-    // HDMI has to be awake before Omi is shown. SpeakerHold waits for that sink event.
+    // Omi waits until a speaker that is present can play. HDMI is not required.
     let speakers = player::SpeakerHold::start().ok();
     let mut meter_command = Command::new(std::env::current_exe()?);
     meter_command
