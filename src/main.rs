@@ -1,5 +1,6 @@
 mod asr;
 mod browse;
+mod checks;
 mod defaults;
 mod grok;
 mod intent;

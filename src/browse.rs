@@ -21,11 +21,11 @@ pub fn collect_articles(request: &str) -> Result<Vec<String>> {
     if headlines.is_empty() {
         bail!("No articles were found on {url}.");
     }
-    // Keep each card to one headline so the boxes stay short and do not collide.
+    // Plain article text, short enough to leave clear space between the pieces.
     let cards: Vec<String> = headlines
         .iter()
         .take(4)
-        .map(|item| item.0.chars().take(110).collect())
+        .map(|item| item.0.chars().take(160).collect())
         .collect();
     let text = cards.join("\n");
     if text.trim().len() < 40 {
