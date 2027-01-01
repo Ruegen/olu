@@ -342,6 +342,15 @@ fn page_url(request: &str) -> String {
 }
 
 fn dump_dom(url: &str) -> Result<String> {
+    if let Ok(html) = fetch_page(url) {
+        if page_has_articles(&html, url) {
+            return Ok(html);
+        }
+    }
+    headless_dom(url)
+}
+
+fn fetch_page(url: &str) -> Result<String> {
     let fetched = Command::new("curl")
         .args(["-fsSL", "--max-time", "12", url])
         .stdin(Stdio::null())
@@ -353,6 +362,43 @@ fn dump_dom(url: &str) -> Result<String> {
     let html = String::from_utf8_lossy(&out.stdout).into_owned();
     if html.trim().is_empty() {
         bail!("The page was empty.");
+    }
+    Ok(html)
+}
+
+fn page_has_articles(html: &str, url: &str) -> bool {
+    headlines(html, url).len() >= 2
+}
+
+fn headless_dom(url: &str) -> Result<String> {
+    let profile = crate::paths::runtime_dir().join("chromium-headless");
+    let _ = std::fs::remove_dir_all(&profile);
+    std::fs::create_dir_all(&profile)?;
+    let output = Command::new("timeout")
+        .args([
+            "15",
+            "chromium",
+            "--headless=new",
+            "--disable-gpu",
+            "--disable-extensions",
+            "--disable-background-networking",
+            "--disable-sync",
+            "--no-first-run",
+            "--mute-audio",
+        ])
+        .arg(format!("--user-data-dir={}", profile.display()))
+        .arg("--dump-dom")
+        .arg(url)
+        .stdin(Stdio::null())
+        .output()
+        .context("start the headless browser")?;
+    let _ = std::fs::remove_dir_all(&profile);
+    if !output.status.success() {
+        bail!("The headless browser could not read the page.");
+    }
+    let html = String::from_utf8_lossy(&output.stdout).into_owned();
+    if html.trim().is_empty() {
+        bail!("The headless browser returned an empty page.");
     }
     Ok(html)
 }

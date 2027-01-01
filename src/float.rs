@@ -681,8 +681,6 @@ fn wait_for_fade(spec: &std::path::Path) {
         let status = Command::new("inotifywait")
             .args([
                 "-q",
-                "-t",
-                "2",
                 "-e",
                 "close_write,moved_to,create",
                 dir.to_str().unwrap_or(""),

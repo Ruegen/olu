@@ -277,17 +277,31 @@ pub fn connect_monitor() -> Result<UnixStream> {
 }
 
 fn connect_socket(path: &std::path::Path, label: &str) -> Result<UnixStream> {
-    let started = Instant::now();
+    let dir = path.parent().unwrap_or(path);
     loop {
-        match UnixStream::connect(path) {
-            Ok(stream) => {
-                stream.set_read_timeout(Some(Duration::from_secs(2)))?;
-                return Ok(stream);
+        if path.exists() {
+            match UnixStream::connect(path) {
+                Ok(stream) => {
+                    stream.set_read_timeout(Some(Duration::from_secs(2)))?;
+                    return Ok(stream);
+                }
+                Err(_) => {}
             }
-            Err(_) if started.elapsed() < Duration::from_secs(3) => {
-                std::thread::sleep(Duration::from_millis(40));
-            }
-            Err(err) => return Err(err).context(label.to_string()),
+        }
+        let status = Command::new("inotifywait")
+            .args([
+                "-q",
+                "-e",
+                "create,close_write,moved_to",
+                dir.to_str().unwrap_or(""),
+            ])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .context(label.to_string())?;
+        if !status.success() && !path.exists() {
+            anyhow::bail!("{label}");
         }
     }
 }
