@@ -33,6 +33,7 @@ pub struct View {
     pub mic_live: bool,
     pub mic_missing: bool,
     pub mic_level: f32,
+    pub recognizing: bool,
     pub background: String,
     pub panel: String,
     pub accent: String,
@@ -95,6 +96,7 @@ impl Session {
                     mic_live: false,
                     mic_missing: true,
                     mic_level: 0.0,
+                    recognizing: false,
                     background: theme.background,
                     panel: theme.panel,
                     accent: theme.accent,
@@ -170,6 +172,17 @@ impl Session {
             return;
         }
         inner.view.mode = mode.to_string();
+        drop(inner);
+        crate::watch::bump_state();
+    }
+
+    /// True only while recognition is turning speech into words.
+    pub fn set_recognizing(&self, recognizing: bool) {
+        let mut inner = self.inner.lock().expect("session");
+        if inner.view.recognizing == recognizing {
+            return;
+        }
+        inner.view.recognizing = recognizing;
         drop(inner);
         crate::watch::bump_state();
     }
