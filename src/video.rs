@@ -1,5 +1,5 @@
 use anyhow::{Context, Result};
-use std::process::{Command, Stdio};
+use std::process::Command;
 
 /// Play a video the request actually named. Do not substitute a sample clip.
 pub fn named_video(request: &str) -> Result<String> {
@@ -89,11 +89,10 @@ fn id_from_search_reply(raw: &str) -> Option<String> {
 /// Ask yt-dlp for one YouTube result. The video file is not downloaded.
 fn search_youtube_id(request: &str) -> Result<String> {
     let query = format!("ytsearch1:{}", request.trim());
-    let out = Command::new("yt-dlp")
-        .args(["--skip-download", "--no-warnings", "--print", "id", &query])
-        .stdin(Stdio::null())
-        .output()
-        .context("search YouTube")?;
+    let out = crate::work::output(
+        Command::new("yt-dlp").args(["--skip-download", "--no-warnings", "--print", "id", &query]),
+    )
+    .context("search YouTube")?;
     if !out.status.success() {
         anyhow::bail!("No YouTube video was found.");
     }
@@ -107,10 +106,7 @@ fn search_youtube_id(request: &str) -> Result<String> {
 
 fn confirm_embeddable(id: &str) -> Result<()> {
     let url = format!("https://www.youtube.com/oembed?url=https://www.youtube.com/watch?v={id}&format=json");
-    let out = Command::new("curl")
-        .args(["-fsSL", "--max-time", "20", &url])
-        .stdin(Stdio::null())
-        .output()
+    let out = crate::work::output(Command::new("curl").args(["-fsSL", "--max-time", "20", &url]))
         .context("youtube oembed")?;
     if !out.status.success() {
         anyhow::bail!("That YouTube video cannot be played here.");

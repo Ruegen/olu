@@ -196,11 +196,12 @@ pub fn run_integration(name: &str, args: &[String]) -> Result<String> {
     if item.command.is_empty() {
         bail!("{} has no command", item.name);
     }
-    let out = std::process::Command::new(&item.command)
-        .args(&item.args)
-        .args(args)
-        .output()
-        .with_context(|| format!("start {}", item.command))?;
+    let out = crate::work::output(
+        std::process::Command::new(&item.command)
+            .args(&item.args)
+            .args(args),
+    )
+    .with_context(|| format!("start {}", item.command))?;
     if !out.status.success() {
         let err = String::from_utf8_lossy(&out.stderr);
         let stdout = String::from_utf8_lossy(&out.stdout);

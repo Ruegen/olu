@@ -29,8 +29,18 @@ impl Player {
     pub fn end_talk(&self) {
         self.hold.store(false, Ordering::SeqCst);
         // Keep the gate up while the speakers finish in the room.
-        std::thread::sleep(std::time::Duration::from_millis(1600));
+        // A new voice cuts this wait instead of holding the talk closed.
+        for _ in 0..32 {
+            if self.stop.load(Ordering::SeqCst) || crate::work::cancelled() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
         self.set_speaking(false);
+    }
+
+    pub fn clear_stop(&self) {
+        self.stop.store(false, Ordering::SeqCst);
     }
 
     fn set_speaking(&self, speaking: bool) {
@@ -64,7 +74,9 @@ impl Player {
         rate: u32,
         mut on_progress: impl FnMut(f32),
     ) -> Result<()> {
-        self.stop.store(false, Ordering::SeqCst);
+        if self.stop.load(Ordering::SeqCst) || crate::work::cancelled() {
+            return Ok(());
+        }
         self.set_speaking(true);
         let played = self.play_on_speakers(samples, rate, &mut on_progress);
         if !self.hold.load(Ordering::SeqCst) {

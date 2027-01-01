@@ -299,8 +299,8 @@ pub fn choose_article_layout(articles: &[crate::browse::Article]) -> Result<Stri
 
 fn scene_reply(prompt: &str) -> Result<String> {
     let started = Instant::now();
-    let out = Command::new("grok")
-        .args([
+    let out = crate::work::output(
+        Command::new("grok").args([
             "-m",
             REASONING_MODEL,
             "--reasoning-effort",
@@ -315,9 +315,9 @@ fn scene_reply(prompt: &str) -> Result<String> {
             "dontAsk",
             "--no-memory",
             "--no-subagents",
-        ])
-        .output()
-        .context("start grok")?;
+        ]),
+    )
+    .context("start grok")?;
     if !out.status.success() {
         let err = String::from_utf8_lossy(&out.stderr);
         anyhow::bail!("grok failed: {err}");
@@ -335,8 +335,8 @@ fn scene_reply(prompt: &str) -> Result<String> {
 
 fn reasoning_with_tools(prompt: &str) -> Result<String> {
     let started = Instant::now();
-    let out = Command::new("grok")
-        .args([
+    let out = crate::work::output(
+        Command::new("grok").args([
             "-m",
             REASONING_MODEL,
             "--reasoning-effort",
@@ -352,9 +352,9 @@ fn reasoning_with_tools(prompt: &str) -> Result<String> {
             "dontAsk",
             "--no-memory",
             "--no-subagents",
-        ])
-        .output()
-        .context("start grok")?;
+        ]),
+    )
+    .context("start grok")?;
     if !out.status.success() {
         let err = String::from_utf8_lossy(&out.stderr);
         anyhow::bail!("grok failed: {err}");
@@ -535,7 +535,7 @@ pub fn use_integration(request: &str, installed: &[crate::settings::Integration]
         "--cwd",
         work.to_str().unwrap_or("/"),
     ]);
-    let out = cmd.output().context("start grok")?;
+    let out = crate::work::output(&mut cmd).context("start grok")?;
     let _ = std::fs::remove_dir_all(&work);
     if !out.status.success() {
         let err = String::from_utf8_lossy(&out.stderr);
@@ -607,8 +607,8 @@ fn toml_escape(value: &str) -> String {
 }
 
 fn reasoning_reply(prompt: &str) -> Result<String> {
-    let out = Command::new("grok")
-        .args([
+    let out = crate::work::output(
+        Command::new("grok").args([
             "-m",
             REASONING_MODEL,
             "--reasoning-effort",
@@ -622,9 +622,9 @@ fn reasoning_reply(prompt: &str) -> Result<String> {
             "1",
             "--no-memory",
             "--no-subagents",
-        ])
-        .output()
-        .context("start grok")?;
+        ]),
+    )
+    .context("start grok")?;
     if !out.status.success() {
         let err = String::from_utf8_lossy(&out.stderr);
         anyhow::bail!("grok failed: {err}");
@@ -668,7 +668,7 @@ fn http_get(path: &str) -> Result<String> {
 
 fn http_post(path: &str, body: &str) -> Result<String> {
     let mut stream = TcpStream::connect(OLLAMA).context("connect ollama")?;
-    stream.set_read_timeout(Some(Duration::from_secs(20)))?;
+    stream.set_read_timeout(Some(Duration::from_millis(200)))?;
     stream.set_write_timeout(Some(Duration::from_secs(2)))?;
     let req = format!(
         "POST {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
@@ -679,8 +679,29 @@ fn http_post(path: &str, body: &str) -> Result<String> {
 }
 
 fn read_http_body(stream: &mut TcpStream) -> Result<String> {
-    let mut buf = String::new();
-    stream.read_to_string(&mut buf)?;
+    let mut buf = Vec::new();
+    let mut chunk = [0u8; 4096];
+    let started = Instant::now();
+    loop {
+        if crate::work::cancelled() {
+            anyhow::bail!("interrupted");
+        }
+        if started.elapsed() > Duration::from_secs(25) {
+            anyhow::bail!("ollama reply timed out");
+        }
+        match stream.read(&mut chunk) {
+            Ok(0) => break,
+            Ok(n) => buf.extend_from_slice(&chunk[..n]),
+            Err(err)
+                if err.kind() == std::io::ErrorKind::WouldBlock
+                    || err.kind() == std::io::ErrorKind::TimedOut =>
+            {
+                continue;
+            }
+            Err(err) => return Err(err.into()),
+        }
+    }
+    let buf = String::from_utf8_lossy(&buf);
     let (head, body) = buf.split_once("\r\n\r\n").unwrap_or(("", ""));
     let body = if head.to_ascii_lowercase().contains("transfer-encoding: chunked") {
         decode_chunked(body)?

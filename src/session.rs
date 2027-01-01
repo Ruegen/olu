@@ -160,6 +160,10 @@ impl Session {
         crate::watch::bump_state();
     }
 
+    pub fn mode(&self) -> String {
+        self.inner.lock().expect("session").view.mode.clone()
+    }
+
     pub fn set_mode(&self, mode: &str) {
         let mut inner = self.inner.lock().expect("session");
         if inner.view.mode == mode {
@@ -214,6 +218,8 @@ impl Session {
     }
 
     pub fn greet(&self) {
+        crate::work::begin();
+        self.player.clear_stop();
         if !crate::paths::runtime_dir().join("speakers-ready").exists() {
             return;
         }
@@ -275,9 +281,12 @@ impl Session {
             return;
         }
         for index in 0..lines.len() {
+            if self.abandoned() {
+                break;
+            }
             let line = current_spoken_line(answer, index);
             self.speak_answer(&line);
-            if self.player_stopped() {
+            if self.abandoned() {
                 break;
             }
         }
@@ -289,6 +298,9 @@ impl Session {
     }
 
     fn speak_answer(&self, line: &str) {
+        if self.abandoned() {
+            return;
+        }
         {
             let mut inner = self.inner.lock().expect("session");
             inner.view.voice_down = false;
@@ -310,6 +322,9 @@ impl Session {
         };
         match spoken {
             Ok((samples, backend)) => {
+                if self.abandoned() {
+                    return;
+                }
                 {
                     let mut inner = self.inner.lock().expect("session");
                     inner.view.voice_down = false;
@@ -344,11 +359,31 @@ impl Session {
     }
 
     pub fn hear(&self, text: &str) -> String {
+        crate::work::begin();
+        self.player.clear_stop();
         crate::interaction::write("reply-start", text);
         let reply = self.hear_now(text);
+        if crate::work::cancelled() {
+            crate::interaction::write("interrupted", text);
+            crate::watch::bump_state();
+            return String::new();
+        }
         crate::interaction::write("reply", &reply);
         crate::watch::bump_state();
         reply
+    }
+
+    /// A new voice stops the current speech or command so the new words can be heard.
+    pub fn interrupt(&self) {
+        if !crate::work::cancelled() {
+            crate::work::interrupt();
+        }
+        self.player.cut();
+        self.set_mode("listening");
+    }
+
+    fn abandoned(&self) -> bool {
+        crate::work::cancelled() || self.player_stopped()
     }
 
     fn hear_now(&self, text: &str) -> String {
@@ -620,6 +655,9 @@ impl Session {
         } else {
             crate::video::named_video(request)
         };
+        if self.abandoned() {
+            return String::new();
+        }
         match pulled {
             Ok(path) => {
                 let fullscreen = request.to_ascii_lowercase().contains("full screen")
@@ -665,6 +703,9 @@ impl Session {
         }
         match crate::grok::choose_scene(request).and_then(|raw| parse_scene(&raw)) {
             Ok(items) => {
+                if self.abandoned() {
+                    return String::new();
+                }
                 let spoken = "Here it is.";
                 self.speak_answer(spoken);
                 let mut inner = self.inner.lock().expect("session");
@@ -684,6 +725,9 @@ impl Session {
                 spoken.into()
             }
             Err(err) => {
+                if self.abandoned() {
+                    return String::new();
+                }
                 let message = err.to_string();
                 let mut inner = self.inner.lock().expect("session");
                 inner.view.mode = "confused".into();
@@ -701,6 +745,9 @@ impl Session {
         }
         match crate::browse::collect_articles(request) {
             Ok(cards) => {
+                if self.abandoned() {
+                    return String::new();
+                }
                 if std::env::var_os("OLU_TEST_REPLY").is_none() {
                     self.speak_answer(crate::grok::THINK_NOTICE);
                 }
@@ -845,6 +892,9 @@ impl Session {
         }
         match crate::grok::use_integration(request, &installed).and_then(|raw| parse_scene(&raw)) {
             Ok(items) => {
+                if self.abandoned() {
+                    return String::new();
+                }
                 let spoken = "Here it is.";
                 self.speak_answer(spoken);
                 let mut inner = self.inner.lock().expect("session");
@@ -995,6 +1045,9 @@ impl Session {
         crate::float::clear();
         match grok::reply(&history, line) {
             Ok(answer) => {
+                if self.abandoned() {
+                    return String::new();
+                }
                 let answer = spoken_text(&answer);
                 if let Err(err) = self.place_reply(&answer) {
                     let message = err.to_string();
@@ -1013,11 +1066,17 @@ impl Session {
                     }
                 }
                 self.speak_lines(&answer);
+                if self.abandoned() {
+                    return String::new();
+                }
                 let mut inner = self.inner.lock().expect("session");
                 inner.view.mode = "listening".into();
                 answer
             }
             Err(err) => {
+                if self.abandoned() {
+                    return String::new();
+                }
                 let message = err.to_string();
                 {
                     let mut inner = self.inner.lock().expect("session");
