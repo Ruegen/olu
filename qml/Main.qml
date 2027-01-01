@@ -1,5 +1,6 @@
 import QtQuick
 import QtQuick.Window
+import QtQuick.Effects
 import QtMultimedia
 import "../examples/qml"
 
@@ -54,6 +55,40 @@ Window {
     property string videoState: ""
     property bool articleMode: false
     // The play area is the open screen. Grok chooses each place inside it.
+    readonly property real playLeft: 0.04
+    readonly property real playRight: 0.96
+    readonly property real playTop: 0.14
+    readonly property real playBottom: 0.92
+    readonly property int oluGap: 20
+    readonly property int videoShadowDrop: 18
+
+    function fitPiece(px, py, pw, ph) {
+        const left = Math.round(root.width * root.playLeft);
+        const right = Math.round(root.width * root.playRight);
+        const top = Math.round(root.height * root.playTop);
+        const bottom = Math.round(root.height * root.playBottom);
+        let x = Math.max(left, Math.round(px));
+        let y = Math.max(top, Math.round(py));
+        let w = Math.max(1, Math.min(Math.round(pw), right - x));
+        let h = Math.max(1, Math.min(Math.round(ph), bottom - y));
+        if (root.articleMode) {
+            const ol = omi.x - root.oluGap;
+            const ot = omi.y - root.oluGap;
+            const oright = omi.x + omi.width + root.oluGap;
+            const overlap = x < oright && x + w > ol && y + h > ot && y < omi.y + omi.height + root.oluGap;
+            if (overlap && y < ot)
+                h = Math.max(1, Math.min(h, ot - y));
+            if (x < oright && x + w > ol && y + h > ot) {
+                x = Math.max(x, Math.round(oright));
+                w = Math.max(1, right - x);
+            }
+        }
+        if (x + w > right)
+            w = Math.max(1, right - x);
+        if (y + h > bottom)
+            h = Math.max(1, bottom - y);
+        return { x: x, y: y, w: w, h: h };
+    }
 
     function readEndpoint() {
         const xhr = new XMLHttpRequest();
@@ -155,8 +190,8 @@ Window {
 
     Omi {
         id: omi
-        width: root.articleMode ? 108 : 280
-        height: root.articleMode ? 108 : 280
+        width: root.articleMode ? 108 : 300
+        height: root.articleMode ? 108 : 300
         x: root.bouncing ? bounce.x : (root.articleMode ? 42 : (root.width - width) / 2 + (root.lineText ? -220 : 0))
         y: root.bouncing ? bounce.y : (root.articleMode ? root.height - height - 42 : (root.height - height) / 2)
         Behavior on width { NumberAnimation { duration: 220; easing.type: Easing.OutCubic } }
@@ -257,18 +292,54 @@ Window {
         text: root.shownLine
     }
 
-    Video {
-        id: clip
-        x: Math.round(root.width * 0.08)
-        y: Math.round(root.height * 0.16)
-        width: Math.round(root.width * 0.84)
-        height: Math.round(root.height * 0.62)
+    Rectangle {
+        id: videoFrame
+        readonly property var fitted: root.fitPiece(
+            root.width * 0.06,
+            root.height * 0.14,
+            root.width * 0.88,
+            Math.max(160, omi.y - root.height * 0.14 - root.oluGap - root.videoShadowDrop)
+        )
+        x: fitted.x
+        y: fitted.y
+        width: fitted.w
+        height: fitted.h
         visible: root.videoPath.length > 0 && root.videoState !== "stopped"
-        source: root.videoPath ? ("file://" + root.videoPath) : ""
-        muted: root.state.video_muted === true
-        fillMode: VideoOutput.PreserveAspectFit
-        loops: MediaPlayer.Infinite
-        onVisibleChanged: if (visible && root.videoState === "playing") play()
+        color: "transparent"
+        border.width: 0
+
+        Video {
+            id: clip
+            anchors.fill: parent
+            anchors.margins: 0
+            source: root.videoPath ? ("file://" + root.videoPath) : ""
+            muted: root.state.video_muted === true
+            fillMode: VideoOutput.PreserveAspectFit
+            loops: MediaPlayer.Infinite
+            onVisibleChanged: if (visible && root.videoState === "playing") play()
+        }
+
+        MultiEffect {
+            anchors.fill: clip
+            source: clip
+            shadowEnabled: true
+            shadowBlur: 0.8
+            shadowOpacity: 0.55
+            shadowHorizontalOffset: 0
+            shadowVerticalOffset: 18
+            shadowColor: "#000000"
+        }
+
+        Text {
+            visible: root.videoState === "paused"
+            anchors.left: parent.left
+            anchors.bottom: parent.bottom
+            anchors.margins: 16
+            color: root.foregroundColor
+            font.family: root.systemFont
+            font.pixelSize: Math.max(18, Math.round(root.height / 32))
+            text: "Paused"
+        }
     }
 
     onVideoStateChanged: {
@@ -280,6 +351,7 @@ Window {
             clip.pause();
         else if (root.videoState === "stopped")
             clip.stop();
+        videoFrame.visible = root.videoPath.length > 0 && root.videoState !== "stopped";
     }
 
     Repeater {
@@ -290,20 +362,28 @@ Window {
             required property var modelData
             readonly property bool hasImage: !!(modelData.image)
             readonly property bool imageRight: modelData.image_side === "right"
-            readonly property int imageWidth: Math.round(Math.min(articleItem.width * 0.42, root.width * 0.24))
-            readonly property int imageHeight: Math.round(articleItem.imageWidth * 0.72)
+            readonly property int imageWidth: Math.round(Math.min(Math.round((modelData.width || 0.30) * root.width) * 0.46, root.width * 0.28))
+            readonly property int imageHeight: Math.round(articleItem.imageWidth * 0.68)
             readonly property int imageGap: Math.round(root.width * 0.012)
-            width: Math.round((modelData.width || 0.30) * root.width)
-            height: Math.max(hasImage ? imageHeight : 0, lineColumn.implicitHeight)
-            x: Math.round((modelData.x || 0) * root.width)
-            y: Math.round((modelData.y || 0) * root.height)
+            readonly property real contentHeight: Math.max(hasImage ? imageHeight : 0, lineColumn.implicitHeight)
+            readonly property var fitted: root.fitPiece(
+                (modelData.x || 0) * root.width,
+                (modelData.y || 0) * root.height,
+                (modelData.width || 0.30) * root.width,
+                contentHeight
+            )
+            width: fitted.w
+            height: Math.min(contentHeight, fitted.h)
+            x: fitted.x
+            y: fitted.y
+            clip: true
             opacity: root.articleMode ? 1 : 0
             Behavior on opacity { NumberAnimation { duration: 450; easing.type: Easing.Linear } }
 
             FontMetrics {
                 id: articleMetrics
                 font.family: root.systemFont
-                font.pixelSize: Math.max(18, Math.round(root.height / 26))
+                font.pixelSize: Math.max(22, Math.round(root.height / 20))
             }
 
             Image {
@@ -335,7 +415,7 @@ Window {
                         wrapMode: Text.NoWrap
                         color: root.foregroundColor
                         font.family: root.systemFont
-                        font.pixelSize: Math.max(18, Math.round(root.height / 26))
+                        font.pixelSize: Math.max(22, Math.round(root.height / 20))
                         text: modelData.text
                     }
                 }
@@ -372,10 +452,18 @@ Window {
         model: root.scene
         delegate: Item {
             required property var modelData
-            x: Math.round((modelData.x || 0) * root.width)
-            y: Math.round((modelData.y || 0) * root.height)
-            width: Math.round((modelData.width || 0.16) * root.width)
-            height: Math.round((modelData.height || 0.10) * root.height)
+            readonly property var fitted: root.fitPiece(
+                (modelData.x || 0) * root.width,
+                (modelData.y || 0) * root.height,
+                (modelData.width || 0.16) * root.width,
+                (modelData.height || 0.10) * root.height
+            )
+            x: fitted.x
+            y: fitted.y
+            width: fitted.w
+            height: fitted.h
+            clip: true
+            z: modelData.z || 0
             opacity: root.articleMode ? 1 : 0
 
             readonly property bool hasShape: !!(modelData.shape)
@@ -386,7 +474,7 @@ Window {
                 wrapMode: Text.WordWrap
                 color: root.foregroundColor
                 font.family: root.systemFont
-                font.pixelSize: Math.max(18, Math.min(Math.round(parent.height * 0.42), Math.round(root.height / 16)))
+                font.pixelSize: Math.max(20, Math.min(Math.round(parent.height * 0.48), Math.round(root.height / 14)))
                 text: modelData.text || ""
             }
             Image {

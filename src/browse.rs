@@ -36,6 +36,7 @@ pub struct SceneItem {
     pub y: f32,
     pub width: f32,
     pub height: f32,
+    pub z: i32,
 }
 
 /// The play area is the open screen below the top marks. Placement inside it is not fixed.
@@ -44,6 +45,66 @@ pub const PLAY_BOTTOM: f32 = 0.92;
 pub const PLAY_LEFT: f32 = 0.04;
 pub const PLAY_RIGHT: f32 = 0.96;
 pub const PLAY_GAP: f32 = 0.04;
+
+/// Corner size of Olu while the play area is in use. Matches the desktop window.
+pub const OLU_SIZE_PX: f32 = 108.0;
+pub const OLU_MARGIN_X_PX: f32 = 42.0;
+pub const OLU_MARGIN_Y_PX: f32 = 42.0;
+pub const OLU_GAP_PX: f32 = 20.0;
+
+/// Keep-out box for the Olu icon, as fractions of the current logical screen.
+pub fn olu_keepout() -> (f32, f32, f32, f32) {
+    let screen = crate::grid::current_screen();
+    let width = screen.logical_w.max(1) as f32;
+    let height = screen.logical_h.max(1) as f32;
+    let left = ((OLU_MARGIN_X_PX - OLU_GAP_PX) / width).max(0.0);
+    let top = ((height - OLU_SIZE_PX - OLU_MARGIN_Y_PX - OLU_GAP_PX) / height).max(PLAY_TOP);
+    let right = ((OLU_MARGIN_X_PX + OLU_SIZE_PX + OLU_GAP_PX) / width).min(1.0);
+    (left, top, (right - left).max(0.04), (1.0 - top).max(0.04))
+}
+
+fn overlaps(ax: f32, ay: f32, aw: f32, ah: f32, bx: f32, by: f32, bw: f32, bh: f32) -> bool {
+    ax < bx + bw && bx < ax + aw && ay < by + bh && by < ay + ah
+}
+
+/// Fit a piece fully on the screen and clear of Olu. Returns nothing if it cannot fit.
+pub fn clamp_piece(x: f32, y: f32, width: f32, height: f32) -> Option<(f32, f32, f32, f32)> {
+    if width <= 0.0 || height <= 0.0 {
+        return None;
+    }
+    let mut x = x.max(PLAY_LEFT);
+    let y = y.max(PLAY_TOP);
+    let mut width = width.min(PLAY_RIGHT - x);
+    let mut height = height.min(PLAY_BOTTOM - y);
+    if width < 0.04 || height < 0.04 {
+        return None;
+    }
+    let (olu_x, olu_y, olu_w, olu_h) = olu_keepout();
+    if overlaps(x, y, width, height, olu_x, olu_y, olu_w, olu_h) {
+        if y < olu_y {
+            height = (olu_y - y).min(height);
+        }
+        if overlaps(x, y, width, height, olu_x, olu_y, olu_w, olu_h) {
+            x = x.max(olu_x + olu_w);
+            width = width.min(PLAY_RIGHT - x);
+        }
+    }
+    if width < 0.04 || height < 0.04 || x + width > PLAY_RIGHT + 0.001 || y + height > PLAY_BOTTOM + 0.001 {
+        return None;
+    }
+    if overlaps(x, y, width, height, olu_x, olu_y, olu_w, olu_h) {
+        return None;
+    }
+    Some((x, y, width, height))
+}
+
+pub fn piece_is_clear(x: f32, y: f32, width: f32, height: f32) -> bool {
+    clamp_piece(x, y, width, height)
+        .map(|(cx, cy, cw, ch)| {
+            (cx - x).abs() < 0.002 && (cy - y).abs() < 0.002 && (cw - width).abs() < 0.002 && (ch - height).abs() < 0.002
+        })
+        .unwrap_or(false)
+}
 
 /// One short piece of article text per card, so the desktop can space them apart.
 pub fn collect_articles(request: &str) -> Result<Vec<Article>> {
@@ -391,5 +452,23 @@ mod tests {
             pictured.count() >= 1,
             "no article image was downloaded: {cards:?}"
         );
+    }
+
+    #[test]
+    fn pieces_stay_on_screen_and_clear_of_olu() {
+        let clear = super::clamp_piece(0.30, 0.20, 0.28, 0.22).expect("open play area");
+        assert!(super::piece_is_clear(clear.0, clear.1, clear.2, clear.3));
+
+        let over_olu = super::clamp_piece(0.04, 0.70, 0.22, 0.22).expect("shift off Olu");
+        assert!(
+            super::piece_is_clear(over_olu.0, over_olu.1, over_olu.2, over_olu.3),
+            "clamped piece still covers Olu: {over_olu:?}"
+        );
+        assert!(!super::piece_is_clear(0.04, 0.70, 0.22, 0.22));
+
+        let cut_off = super::clamp_piece(0.80, 0.80, 0.30, 0.30).expect("pull back on screen");
+        assert!(cut_off.0 + cut_off.2 <= super::PLAY_RIGHT + 0.001);
+        assert!(cut_off.1 + cut_off.3 <= super::PLAY_BOTTOM + 0.001);
+        assert!(!super::piece_is_clear(0.80, 0.80, 0.30, 0.30));
     }
 }
