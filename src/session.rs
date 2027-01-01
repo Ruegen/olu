@@ -1106,17 +1106,24 @@ fn parse_photos(raw: &str, photos: &[String]) -> anyhow::Result<Vec<crate::brows
         anyhow::bail!("Grok placed no photos.");
     }
     let mut scene = Vec::new();
-    for (index, item) in items.iter().enumerate() {
-        let (x, y, width, height) = crate::browse::fill_media_rect(index);
+    let images: Vec<String> = items
+        .iter()
+        .enumerate()
+        .map(|(index, item)| {
+            item["image"]
+                .as_str()
+                .filter(|path| !path.is_empty())
+                .map(str::to_string)
+                .or_else(|| photos.get(index).cloned())
+                .unwrap_or_default()
+        })
+        .collect();
+    let placed = spread_photo_rects(&images);
+    for (index, image) in images.into_iter().enumerate() {
+        let (x, y, width, height) = placed[index];
         let (x, y, width, height) = fit_piece(x, y, width, height)?;
         check_visible(x, y, width, height)?;
-        check_image_size(width, height)?;
-        let image = item["image"]
-            .as_str()
-            .filter(|path| !path.is_empty())
-            .map(str::to_string)
-            .or_else(|| photos.get(index).cloned())
-            .unwrap_or_default();
+        check_photo_fill(width, height)?;
         scene.push(crate::browse::SceneItem {
             kind: "image".into(),
             text: String::new(),
@@ -1142,6 +1149,61 @@ fn fit_piece(x: f32, y: f32, width: f32, height: f32) -> anyhow::Result<(f32, f3
 fn check_visible(x: f32, y: f32, width: f32, height: f32) -> anyhow::Result<()> {
     if !crate::browse::piece_is_clear(x, y, width, height) {
         anyhow::bail!("A piece would be cut off or cover Olu.");
+    }
+    Ok(())
+}
+
+fn photo_aspect(path: &str) -> f32 {
+    let Ok(data) = std::fs::read(path) else {
+        return 1.0;
+    };
+    let Some((width, height)) = jpeg_size(&data) else {
+        return 1.0;
+    };
+    if height == 0 {
+        1.0
+    } else {
+        width as f32 / height as f32
+    }
+}
+
+/// Give each photo its own shape, as tall as the open desktop, and spread the stack across that width.
+fn spread_photo_rects(photos: &[String]) -> Vec<(f32, f32, f32, f32)> {
+    let (cx, cy, cw, ch) = crate::browse::media_canvas();
+    let screen = crate::grid::current_screen();
+    let sw = screen.logical_w.max(1) as f32;
+    let sh = screen.logical_h.max(1) as f32;
+    let mut sizes = Vec::new();
+    for photo in photos {
+        let aspect = photo_aspect(photo).max(0.2);
+        let mut height = ch;
+        let mut width = height * aspect * sh / sw;
+        if width > cw {
+            width = cw;
+            height = (width * sw / (aspect * sh)).min(ch);
+        }
+        sizes.push((width, height));
+    }
+    let count = sizes.len();
+    sizes
+        .into_iter()
+        .enumerate()
+        .map(|(index, (width, height))| {
+            let x = if count <= 1 {
+                cx + (cw - width) * 0.5
+            } else {
+                cx + (cw - width) * (index as f32) / ((count - 1) as f32)
+            };
+            let y = cy + (ch - height) * 0.5;
+            (x, y, width, height)
+        })
+        .collect()
+}
+
+fn check_photo_fill(width: f32, height: f32) -> anyhow::Result<()> {
+    let (_, _, canvas_w, canvas_h) = crate::browse::media_canvas();
+    if height + 0.02 < canvas_h * 0.85 && width + 0.02 < canvas_w * 0.85 {
+        anyhow::bail!("A photo was too small for the open desktop.");
     }
     Ok(())
 }
@@ -1513,15 +1575,25 @@ mod tests {
         let scene = super::parse_photos(&super::local_photo_layout(&photos), &photos)
             .expect("local photo stack");
         assert_eq!(scene.len(), 5);
-        let (_, _, canvas_w, canvas_h) = crate::browse::media_canvas();
+        let (canvas_x, _, canvas_w, canvas_h) = crate::browse::media_canvas();
         let mut places = std::collections::HashSet::new();
+        let mut left = f32::MAX;
+        let mut right = f32::MIN;
         for item in &scene {
-            assert!(item.width > canvas_w * 0.85, "photo left too much empty desktop: {}", item.width);
-            assert!(item.height > canvas_h * 0.85, "photo was too short for the open desktop: {}", item.height);
+            assert!(
+                item.height > canvas_h * 0.85 || item.width > canvas_w * 0.85,
+                "photo left too much empty desktop: {}x{}",
+                item.width,
+                item.height
+            );
             assert!(crate::browse::piece_is_clear(item.x, item.y, item.width, item.height));
             places.insert(format!("{:.3},{:.3}", item.x, item.y));
+            left = left.min(item.x);
+            right = right.max(item.x + item.width);
         }
         assert!(places.len() >= 3, "photo stack collapsed onto one place: {places:?}");
+        assert!(left <= canvas_x + 0.02, "stack did not start at the open left edge: {left}");
+        assert!(right >= canvas_x + canvas_w - 0.02, "stack did not reach the open right edge: {right}");
     }
 
     #[test]
