@@ -7,11 +7,21 @@ const USER_AGENT: &str = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KH
 /// Collect readable article text from a website with a headless browser.
 /// A normal browser window is never opened.
 pub fn collect(request: &str) -> Result<String> {
-    Ok(collect_articles(request)?.join("\n"))
+    Ok(collect_articles(request)?
+        .into_iter()
+        .map(|card| card.text)
+        .collect::<Vec<_>>()
+        .join("\n"))
+}
+
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct Article {
+    pub text: String,
+    pub image: String,
 }
 
 /// One short piece of article text per card, so the desktop can space them apart.
-pub fn collect_articles(request: &str) -> Result<Vec<String>> {
+pub fn collect_articles(request: &str) -> Result<Vec<Article>> {
     let url = page_url(request);
     let home = dump_dom(&url)?;
     if access_denied(&home) {
@@ -21,13 +31,35 @@ pub fn collect_articles(request: &str) -> Result<Vec<String>> {
     if headlines.is_empty() {
         bail!("No articles were found on {url}.");
     }
-    // Plain article text, short enough to leave clear space between the pieces.
-    let cards: Vec<String> = headlines
+    let mut pictured = Vec::new();
+    let mut plain = Vec::new();
+    for (text, _) in headlines {
+        let text: String = text.chars().take(160).collect();
+        if let Some(src) = image_for(&home, &text) {
+            pictured.push((text, src));
+        } else {
+            plain.push(text);
+        }
+    }
+    let mut cards = Vec::new();
+    for (index, (text, src)) in pictured.into_iter().take(4).enumerate() {
+        let image = save_image(&src, index).unwrap_or_default();
+        cards.push(Article { text, image });
+    }
+    for text in plain {
+        if cards.len() >= 4 {
+            break;
+        }
+        cards.push(Article {
+            text,
+            image: String::new(),
+        });
+    }
+    let text = cards
         .iter()
-        .take(4)
-        .map(|item| item.0.chars().take(160).collect())
-        .collect();
-    let text = cards.join("\n");
+        .map(|card| card.text.as_str())
+        .collect::<Vec<_>>()
+        .join("\n");
     if text.trim().len() < 40 {
         bail!("The website returned no article text.");
     }
@@ -146,6 +178,54 @@ fn headlines(html: &str, base: &str) -> Vec<(String, String)> {
     found
 }
 
+fn image_for(html: &str, headline: &str) -> Option<String> {
+    let needle = headline.chars().take(28).collect::<String>().to_ascii_lowercase();
+    let lower = html.to_ascii_lowercase();
+    let mut cursor = 0;
+    while let Some(rel) = lower[cursor..].find("<img") {
+        let start = cursor + rel;
+        let Some(end) = lower[start..].find('>') else { break };
+        let tag = &html[start..start + end];
+        cursor = start + end + 1;
+        let alt = attr(tag, "alt").unwrap_or_default().to_ascii_lowercase();
+        if alt.is_empty() || !alt.contains(&needle) && !needle.contains(&alt) {
+            continue;
+        }
+        let src = attr(tag, "src").unwrap_or_default();
+        if src.starts_with("http") && !src.contains("logo") {
+            return Some(src);
+        }
+    }
+    None
+}
+
+fn save_image(url: &str, index: usize) -> Option<String> {
+    let dir = crate::paths::runtime_dir().join("article-images");
+    std::fs::create_dir_all(&dir).ok()?;
+    let path = dir.join(format!("article-{index}.jpg"));
+    let status = Command::new("curl")
+        .args([
+            "-fsSL",
+            "-A",
+            USER_AGENT,
+            "--max-time",
+            "8",
+            "-o",
+            path.to_str()?,
+            url,
+        ])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .ok()?;
+    if status.success() && path.metadata().ok()?.len() > 1000 {
+        Some(path.display().to_string())
+    } else {
+        None
+    }
+}
+
 fn first_paragraph(html: &str) -> Option<String> {
     let lower = html.to_ascii_lowercase();
     let mut cursor = 0;
@@ -261,6 +341,19 @@ mod tests {
         assert!(
             !text.to_ascii_lowercase().contains("access denied"),
             "collection was blocked: {text}"
+        );
+    }
+
+    #[test]
+    fn news_articles_include_a_downloaded_image() {
+        let cards = super::collect_articles("collect the news from news.com.au")
+            .expect("headless collection");
+        let pictured = cards.iter().filter(|card| {
+            !card.image.is_empty() && std::path::Path::new(&card.image).exists()
+        });
+        assert!(
+            pictured.count() >= 1,
+            "no article image was downloaded: {cards:?}"
         );
     }
 }
