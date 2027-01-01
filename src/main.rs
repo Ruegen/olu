@@ -413,8 +413,9 @@ fn desktop() -> Result<()> {
 
     let greet_tx = hear_tx;
     thread::spawn(move || {
-        thread::sleep(Duration::from_millis(700));
-        let _ = greet_tx.send(HearJob::Greet);
+        if wait_until_greeting_ready() {
+            let _ = greet_tx.send(HearJob::Greet);
+        }
     });
 
     let root = paths::repo_root();
@@ -855,6 +856,28 @@ fn hypr_has_olu_window() -> bool {
         let title = client["title"].as_str().unwrap_or("");
         title == "Olu" || title == "olu-omi" || title.contains("olu-asset")
     })
+}
+
+fn wait_until_greeting_ready() -> bool {
+    let runtime = paths::runtime_dir();
+    let ready = runtime.join("speakers-ready");
+    while !ready.exists() {
+        let status = Command::new("inotifywait")
+            .args([
+                "-q",
+                "-e",
+                "create,close_write,moved_to",
+                runtime.to_str().unwrap_or(""),
+            ])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+        if status.is_err() {
+            return false;
+        }
+    }
+    crate::hypr::wait_for_title("Olu", Duration::from_secs(8)).is_ok()
 }
 
 fn wait_pid_exit(pid: i32, timeout: Duration) -> bool {

@@ -208,7 +208,24 @@ impl Session {
         crate::watch::bump_state();
     }
 
+    pub fn voice_ready(&self) -> bool {
+        self.voice.lock().expect("voice").is_some()
+            || std::env::var_os("OLU_ALLOW_CPU_VOICE").is_some()
+    }
+
     pub fn greet(&self) {
+        if !crate::paths::runtime_dir().join("speakers-ready").exists() {
+            return;
+        }
+        if !self.voice_ready() {
+            let mut inner = self.inner.lock().expect("session");
+            inner.view.voice_down = true;
+            inner.view.mode = "idle".into();
+            inner.view.text = "Voice is down.\nCheck the speakers, then say try again.".into();
+            drop(inner);
+            crate::watch::bump_state();
+            return;
+        }
         let line = "Hi, I'm ready.".to_string();
         {
             let inner = self.inner.lock().expect("session");
