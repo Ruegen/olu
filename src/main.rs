@@ -16,6 +16,7 @@ mod place;
 mod playback;
 mod player;
 mod session;
+mod settings;
 mod theme;
 mod tts;
 mod float;
@@ -56,6 +57,10 @@ fn main() -> Result<()> {
             let text = args.collect::<Vec<_>>().join(" ");
             let session = Session::new(theme::Theme::load());
             println!("{}", session.hear(&text));
+        }
+        Some("settings") => {
+            let rest: Vec<String> = args.collect();
+            settings::run(&rest)?;
         }
         Some("hear-wav") => {
             let path = args.next().expect("wav path");
