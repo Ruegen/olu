@@ -50,10 +50,10 @@ Window {
     property var articles: []
     property bool articleMode: false
     readonly property var articleSlots: [
-        { x: 0.10, y: 0.08 },
-        { x: 0.54, y: 0.12 },
-        { x: 0.12, y: 0.50 },
-        { x: 0.54, y: 0.56 }
+        { x: 0.06, y: 0.16 },
+        { x: 0.52, y: 0.16 },
+        { x: 0.06, y: 0.54 },
+        { x: 0.52, y: 0.54 }
     ]
 
     function readEndpoint() {
@@ -265,10 +265,10 @@ Window {
             required property var modelData
             readonly property var slot: root.articleSlots[index] || root.articleSlots[0]
             readonly property bool hasImage: !!(modelData.image)
-            readonly property int imageWidth: 128
-            readonly property int imageHeight: 92
-            readonly property int imageGap: 14
-            width: Math.min(500, root.width * 0.38)
+            readonly property int imageWidth: 210
+            readonly property int imageHeight: 150
+            readonly property int imageGap: 16
+            width: Math.min(520, root.width * 0.40)
             height: Math.max(hasImage ? imageHeight : 0, lineColumn.implicitHeight)
             x: Math.round(slot.x * root.width)
             y: Math.round(slot.y * root.height)
