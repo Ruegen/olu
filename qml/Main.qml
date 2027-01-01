@@ -44,6 +44,8 @@ Window {
     property real micLevel: 0
     property bool replyShown: false
     property real replyOpacity: 0
+    property string pendingLine: ""
+    property string micFile: "file:///run/user/1000/olu/mic-level"
 
     function readEndpoint() {
         const xhr = new XMLHttpRequest();
@@ -82,9 +84,11 @@ Window {
             root.lineText = root.state.text || "";
             root.talkMode = root.state.mode || "idle";
             root.bouncing = root.state.bouncing === true;
-            root.micLive = root.state.mic_live === true;
-            root.micMissing = root.state.mic_missing === true;
-            root.micLevel = root.state.mic_level || 0;
+            if (!root.micFromFile) {
+                root.micLive = root.state.mic_live === true;
+                root.micMissing = root.state.mic_missing === true;
+                root.micLevel = root.state.mic_level || 0;
+            }
             if (root.state.reaction) omi.react(root.state.reaction);
             const open = root.state.password === true;
             root.passwordVisible = open;
@@ -99,11 +103,37 @@ Window {
         xhr.send();
     }
 
+    property bool micFromFile: false
+
+    function pullMic() {
+        const xhr = new XMLHttpRequest();
+        xhr.onreadystatechange = function () {
+            if (xhr.readyState !== XMLHttpRequest.DONE) return;
+            const text = (xhr.responseText || "").trim();
+            if (!text) return;
+            const parts = text.split(/\s+/);
+            if (parts.length < 2) return;
+            root.micFromFile = true;
+            root.micLive = parts[0] === "1";
+            root.micMissing = !root.micLive;
+            root.micLevel = Number(parts[1]) || 0;
+        };
+        xhr.open("GET", root.micFile);
+        xhr.send();
+    }
+
     Timer {
         interval: 40
         running: true
         repeat: true
         onTriggered: root.pull()
+    }
+
+    Timer {
+        interval: 30
+        running: true
+        repeat: true
+        onTriggered: root.pullMic()
     }
 
     Omi {
@@ -124,40 +154,48 @@ Window {
     onLineTextChanged: root.beginLineFade()
 
     function beginLineFade() {
-        if (root.lineText === root.shownLine)
+        root.pendingLine = root.lineText;
+        if (root.pendingLine === root.shownLine && replyText.opacity > 0.95)
             return;
-        if (root.shownLine.length > 0) {
-            root.replyOpacity = 0;
-            lineSwap.restart();
+        fadeIn.stop();
+        if (root.shownLine.length > 0 && replyText.opacity > 0.02) {
+            fadeOut.restart();
         } else {
-            root.shownLine = root.lineText;
-            root.replyOpacity = 0;
+            root.shownLine = root.pendingLine;
+            replyText.opacity = 0;
             if (root.shownLine.length > 0)
-                fadeKick.restart();
+                fadeIn.restart();
         }
     }
 
-    Timer {
-        id: fadeKick
-        interval: 16
-        repeat: false
-        onTriggered: root.replyOpacity = 1
+    NumberAnimation {
+        id: fadeOut
+        target: replyText
+        property: "opacity"
+        to: 0
+        duration: 280
+        easing.type: Easing.InCubic
+        onFinished: {
+            root.shownLine = root.pendingLine;
+            replyText.opacity = 0;
+            if (root.shownLine.length > 0)
+                fadeIn.restart();
+        }
     }
 
-    Timer {
-        id: lineSwap
-        interval: 140
-        repeat: false
-        onTriggered: {
-            root.shownLine = root.lineText;
-            root.replyOpacity = root.shownLine.length > 0 ? 1 : 0;
-        }
+    NumberAnimation {
+        id: fadeIn
+        target: replyText
+        property: "opacity"
+        to: 1
+        duration: 320
+        easing.type: Easing.OutCubic
     }
 
     Text {
         id: replyText
         visible: root.shownLine.length > 0 || opacity > 0
-        opacity: root.replyOpacity
+        opacity: 0
         anchors.verticalCenter: parent.verticalCenter
         anchors.left: omi.right
         anchors.leftMargin: 28
@@ -167,9 +205,6 @@ Window {
         font.family: root.systemFont
         font.pixelSize: 28
         text: root.shownLine
-        Behavior on opacity {
-            NumberAnimation { duration: 160; easing.type: Easing.OutCubic }
-        }
     }
 
     // Copy of the top-left desktop switch icons. The real bar stays behind fullscreen.
@@ -254,12 +289,12 @@ Window {
             Rectangle {
                 required property int index
                 width: 4
-                height: 4 + root.micLevel * (20 + index * 6)
+                height: 4 + root.micLevel * (22 + index * 8)
                 color: root.accentColor
                 anchors.bottom: parent.bottom
                 x: index * 9
                 Behavior on height {
-                    NumberAnimation { duration: 80; easing.type: Easing.OutCubic }
+                    NumberAnimation { duration: 50; easing.type: Easing.OutCubic }
                 }
             }
         }

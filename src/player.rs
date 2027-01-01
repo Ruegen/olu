@@ -6,6 +6,7 @@ use std::time::{Duration, Instant};
 pub struct Player {
     stop: Arc<AtomicBool>,
     speaking: Arc<AtomicBool>,
+    hold: Arc<AtomicBool>,
 }
 
 impl Player {
@@ -13,7 +14,27 @@ impl Player {
         Self {
             stop: Arc::new(AtomicBool::new(false)),
             speaking: Arc::new(AtomicBool::new(false)),
+            hold: Arc::new(AtomicBool::new(false)),
         }
+    }
+
+    pub fn begin_talk(&self) {
+        self.hold.store(true, Ordering::SeqCst);
+        self.set_speaking(true);
+    }
+
+    pub fn end_talk(&self) {
+        self.hold.store(false, Ordering::SeqCst);
+        // Keep the gate up while the speakers finish in the room.
+        std::thread::sleep(std::time::Duration::from_millis(1600));
+        self.set_speaking(false);
+    }
+
+    fn set_speaking(&self, speaking: bool) {
+        self.speaking.store(speaking, Ordering::SeqCst);
+        let runtime = crate::paths::runtime_dir();
+        let _ = std::fs::create_dir_all(&runtime);
+        let _ = std::fs::write(runtime.join("speaking"), if speaking { "1" } else { "0" });
     }
 
     pub fn speaking_flag(&self) -> Arc<AtomicBool> {
@@ -35,9 +56,11 @@ impl Player {
         mut on_progress: impl FnMut(f32),
     ) -> Result<()> {
         self.stop.store(false, Ordering::SeqCst);
-        self.speaking.store(true, Ordering::SeqCst);
+        self.set_speaking(true);
         let played = self.play_on_speakers(samples, rate, &mut on_progress);
-        self.speaking.store(false, Ordering::SeqCst);
+        if !self.hold.load(Ordering::SeqCst) {
+            self.set_speaking(false);
+        }
         played
     }
 
@@ -53,7 +76,7 @@ impl Player {
         // HDMI stays suspended until audio starts, and the first words were lost.
         // Wake the sink, then lead with a short silence so the greeting stays whole.
         wake_sink(&target);
-        let mut lead = vec![0.0f32; (rate as usize) / 8];
+        let mut lead = vec![0.0f32; (rate as usize) / 25];
         lead.extend_from_slice(samples);
         crate::tts::write_wav(&wav, &lead, rate)?;
         let _ = std::fs::write(crate::paths::runtime_dir().join("last-sink"), &target);
