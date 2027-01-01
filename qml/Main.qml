@@ -401,6 +401,7 @@ Window {
             id: youtube
             anchors.fill: parent
             visible: root.youtubeVideo && root.videoPath.length > 0 && root.videoState !== "stopped"
+            opacity: 0
             url: visible ? root.videoPath : "about:blank"
             backgroundColor: "#000000"
             settings.javascriptEnabled: true
@@ -440,7 +441,7 @@ Window {
             if (!root.videoPath || root.videoState === "stopped")
                 youtubeCommand("var p=document.getElementById('movie_player'); if(p&&p.stopVideo)p.stopVideo(); var v=document.querySelector('video'); if(v){v.pause();}");
             else if (root.videoState === "playing")
-                youtubeCommand("var p=document.getElementById('movie_player'); if(p&&p.playVideo)p.playVideo(); var v=document.querySelector('video'); if(v){v.play();}");
+                youtubeCommand("var p=document.getElementById('movie_player'); if(p&&p.playVideo)p.playVideo(); var v=document.querySelector('video'); if(v){v.muted=" + (root.state.video_muted === true ? "true" : "false") + "; v.play();}");
             else if (root.videoState === "paused")
                 youtubeCommand("var p=document.getElementById('movie_player'); if(p&&p.pauseVideo)p.pauseVideo(); var v=document.querySelector('video'); if(v){v.pause();}");
         } else if (!root.videoPath)
