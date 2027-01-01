@@ -99,6 +99,7 @@ pub fn show(source: &str, muted: bool, fullscreen: bool) -> Result<()> {
     let _ = command("play");
     if !fullscreen {
         let _ = fit_open_picture(&address, &shadow, &socket);
+        crate::float::keep_olu_focused();
     }
     Ok(())
 }
