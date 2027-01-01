@@ -288,12 +288,30 @@ pub fn wait_for_pid(pid: u32, title_part: &str) -> Result<String> {
 }
 
 pub fn install_rules() {
+    // Hyprland matches these with a regular expression. A Lua escape such as
+    // `%-` does not match the hyphen in `olu-asset`, so the rule never applied.
     let _ = eval(
-        "hl.window_rule({ name = \"olu-asset-bare\", match = { title = \".*olu%-asset.*\" }, float = true, border_size = 0, rounding = 0, [\"hyprbars:no_bar\"] = true, tag = \"-omarchy-titlebar\" })",
+        "hl.window_rule({ name = \"olu-asset-bare\", match = { title = \".*olu-asset.*\" }, float = true, border_size = 0, rounding = 0, [\"hyprbars:no_bar\"] = true, tag = \"-omarchy-titlebar\" })",
     );
     let _ = eval(
-        "hl.window_rule({ name = \"olu-asset-class\", match = { class = \"^olu%-asset$\" }, float = true, border_size = 0, rounding = 0, [\"hyprbars:no_bar\"] = true, tag = \"-omarchy-titlebar\" })",
+        "hl.window_rule({ name = \"olu-asset-class\", match = { class = \"^olu-asset$\" }, float = true, border_size = 0, rounding = 0, [\"hyprbars:no_bar\"] = true, tag = \"-omarchy-titlebar\" })",
     );
+    let _ = eval(
+        "hl.window_rule({ name = \"olu-asset-qml\", match = { class = \"org.qt-project.qml\", title = \".*olu-asset.*\" }, float = true, border_size = 0, rounding = 0, [\"hyprbars:no_bar\"] = true, tag = \"-omarchy-titlebar\" })",
+    );
+    // Inactive windows otherwise render at the desktop opacity, about 0.61, and
+    // stacked photos show through each other. The override is what keeps them
+    // fully opaque. set_prop cannot turn that override on.
+    let _ = eval(
+        "olu_asset_opacity = hl.window_rule({ name = \"olu-asset-opaque\", match = { title = \".*olu-asset.*\" }, opacity = \"1.0 override 1.0 override\" })",
+    );
+}
+
+fn set_opacity_lock(on: bool) {
+    let flag = if on { "true" } else { "false" };
+    let _ = eval(&format!(
+        "if olu_asset_opacity then olu_asset_opacity:set_enabled({flag}) end"
+    ));
 }
 
 pub fn dress(address: &str) -> Result<()> {
@@ -359,7 +377,9 @@ pub fn fade_address(address: &str, out: bool) {
     if address.is_empty() {
         return;
     }
-    // Step compositor opacity. Hyprland names this prop opacity, not alpha.
+    // The opaque rule blocks opacity changes, so fade with the rule off, then
+    // turn it back on. Hyprland names this prop opacity, not alpha.
+    set_opacity_lock(false);
     let steps = 8;
     for step in 0..=steps {
         let t = step as f32 / steps as f32;
@@ -372,6 +392,13 @@ pub fn fade_address(address: &str, out: bool) {
         );
         thread::sleep(Duration::from_millis(30));
     }
+    if !out {
+        let _ = with_window(
+            address,
+            "hl.dispatch(hl.dsp.window.set_prop({ window = w, prop = \"opacity\", value = \"1\" }));",
+        );
+    }
+    set_opacity_lock(true);
 }
 
 fn keep_olu_fullscreen() {
