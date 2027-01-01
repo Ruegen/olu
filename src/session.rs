@@ -176,7 +176,7 @@ impl Session {
         crate::watch::bump_state();
     }
 
-    /// True only while recognition is turning speech into words.
+    /// True while speech audio is being decoded into text.
     pub fn set_recognizing(&self, recognizing: bool) {
         let mut inner = self.inner.lock().expect("session");
         if inner.view.recognizing == recognizing {
