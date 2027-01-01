@@ -178,7 +178,12 @@ Window {
         const xhr = new XMLHttpRequest();
         xhr.onreadystatechange = function () {
             if (xhr.readyState !== XMLHttpRequest.DONE) return;
-            if (xhr.responseText) root.endpoint = xhr.responseText.trim();
+            if (xhr.responseText) {
+                root.endpoint = xhr.responseText.trim();
+                root.pull();
+            } else {
+                stateRetry.restart();
+            }
         };
         const runtime = "file://" + (Qt.platform.os === "linux" ? "" : "") ;
         xhr.open("GET", endpointUrl);
@@ -193,14 +198,21 @@ Window {
         root.readEndpoint();
     }
 
+    property int stateSeq: 0
+
     function pull() {
         if (!root.endpoint) {
             root.readEndpoint();
+            stateRetry.restart();
             return;
         }
         const xhr = new XMLHttpRequest();
         xhr.onreadystatechange = function () {
-            if (xhr.readyState !== XMLHttpRequest.DONE || xhr.status !== 200) return;
+            if (xhr.readyState !== XMLHttpRequest.DONE) return;
+            if (xhr.status !== 200) {
+                stateRetry.restart();
+                return;
+            }
             root.state = JSON.parse(xhr.responseText);
             root.color = root.state.background;
             root.panelColor = root.state.panel || "#202927";
@@ -233,6 +245,8 @@ Window {
                 root.micMissing = root.state.mic_missing === true;
                 root.micLevel = root.state.mic_level || 0;
             }
+            if (root.state.seq)
+                root.stateSeq = root.state.seq;
             if (root.state.reaction) {
                 omi.react(root.state.reaction);
                 root.omiReaction = root.state.reaction;
@@ -246,9 +260,17 @@ Window {
             }
             if (!open) passwordField.text = "";
             root.passwordOpen = open;
+            root.pull();
         };
-        xhr.open("GET", root.endpoint + "/state");
+        xhr.open("GET", root.endpoint + "/state?after=" + root.stateSeq);
         xhr.send();
+    }
+
+    Timer {
+        id: stateRetry
+        interval: 400
+        repeat: false
+        onTriggered: root.pull()
     }
 
     property bool micFromFile: false
@@ -271,9 +293,9 @@ Window {
     }
 
     Timer {
-        interval: 40
+        interval: 1
         running: true
-        repeat: true
+        repeat: false
         onTriggered: root.pull()
     }
 
@@ -305,12 +327,18 @@ Window {
         }))
     }
 
-    Timer {
-        interval: 16
-        running: true
-        repeat: true
-        onTriggered: root.pushOmiPlace()
+    onArticleModeChanged: root.pushOmiPlace()
+    Connections {
+        target: omi
+        function onXChanged() { root.pushOmiPlace() }
+        function onYChanged() { root.pushOmiPlace() }
+        function onWidthChanged() { root.pushOmiPlace() }
+        function onHeightChanged() { root.pushOmiPlace() }
+        function onModeChanged() { root.pushOmiPlace() }
     }
+    onOmiReactionSeqChanged: root.pushOmiPlace()
+    onAccentColorChanged: root.pushOmiPlace()
+    onVideoFullscreenChanged: root.pushOmiPlace()
 
     Omi {
         id: omi

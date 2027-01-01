@@ -20,7 +20,9 @@ mod settings;
 mod theme;
 mod tts;
 mod float;
+mod hypr;
 mod video;
+mod watch;
 mod workspace;
 mod youtube_view;
 
@@ -241,14 +243,10 @@ fn desktop() -> Result<()> {
     std::fs::create_dir_all(&runtime)?;
     std::fs::write(runtime.join("endpoint"), format!("http://127.0.0.1:{port}"))?;
     std::fs::write(runtime.join("desktop-live"), "1")?;
+    hypr::start()?;
+    watch::bump_state();
     float::install_rules();
     let mut omi = float::start_omi()?;
-    thread::spawn(|| {
-        while paths::runtime_dir().join("desktop-live").exists() {
-            float::follow_omi();
-            thread::sleep(Duration::from_millis(16));
-        }
-    });
     let (hear_tx, hear_rx) = mpsc::channel::<HearJob>();
     let reply_session = session.clone();
     thread::spawn(move || reply_loop(reply_session, hear_rx));
@@ -620,10 +618,45 @@ fn handle_http(
     let Ok(n) = stream.read(&mut buf) else { return };
     let req = String::from_utf8_lossy(&buf[..n]);
     let (status, body) = if req.starts_with("GET /state") {
-        let view = session.view();
+        if let Some(seen) = query_u64(&req, "after") {
+            if seen == watch::state_seq() {
+                let _ = watch::wait_state(seen);
+            }
+        }
+        let mut view = serde_json::to_value(session.view()).unwrap_or_else(|_| serde_json::json!({}));
+        view["seq"] = serde_json::json!(watch::state_seq());
         (
             "200 OK",
             serde_json::to_string(&view).unwrap_or_else(|_| "{}".into()),
+        )
+    } else if req.starts_with("GET /asset") {
+        if let Some(seen) = query_u64(&req, "after") {
+            if seen == watch::asset_seq() {
+                let _ = watch::wait_asset(seen);
+            }
+        }
+        let name = query_value(&req, "name").unwrap_or_default();
+        let path = paths::runtime_dir().join("assets").join(format!("{name}.json"));
+        let spec = std::fs::read_to_string(path).unwrap_or_else(|_| "{}".into());
+        let mut body = serde_json::from_str::<serde_json::Value>(&spec).unwrap_or_else(|_| serde_json::json!({}));
+        body["seq"] = serde_json::json!(watch::asset_seq());
+        (
+            "200 OK",
+            serde_json::to_string(&body).unwrap_or_else(|_| "{}".into()),
+        )
+    } else if req.starts_with("GET /omi-place") {
+        if let Some(seen) = query_u64(&req, "after") {
+            if seen == watch::omi_seq() {
+                let _ = watch::wait_omi(seen);
+            }
+        }
+        let place = std::fs::read_to_string(paths::runtime_dir().join("omi-place.json"))
+            .unwrap_or_else(|_| "{}".into());
+        let mut body = serde_json::from_str::<serde_json::Value>(&place).unwrap_or_else(|_| serde_json::json!({}));
+        body["seq"] = serde_json::json!(watch::omi_seq());
+        (
+            "200 OK",
+            serde_json::to_string(&body).unwrap_or_else(|_| "{}".into()),
         )
     } else if req.starts_with("POST /hear") {
         let text = req.split("\r\n\r\n").nth(1).unwrap_or("").trim().to_string();
@@ -656,7 +689,12 @@ fn handle_http(
     } else if req.starts_with("POST /omi-place") {
         let body = req.split("\r\n\r\n").nth(1).unwrap_or("").trim();
         if !body.is_empty() {
+            let previous = std::fs::read_to_string(paths::runtime_dir().join("omi-place.json")).unwrap_or_default();
             let _ = std::fs::write(paths::runtime_dir().join("omi-place.json"), body);
+            if previous != body {
+                float::follow_omi();
+                watch::bump_omi();
+            }
         }
         ("200 OK", "ok".into())
     } else if req.starts_with("POST /password") {
@@ -780,6 +818,23 @@ fn read_wav_48k(path: &std::path::Path) -> Result<Vec<f32>> {
         samples = out;
     }
     Ok(samples)
+}
+
+fn query_value(req: &str, key: &str) -> Option<String> {
+    let line = req.lines().next()?;
+    let path = line.split_whitespace().nth(1)?;
+    let query = path.split_once('?')?.1;
+    for pair in query.split('&') {
+        let (name, value) = pair.split_once('=')?;
+        if name == key {
+            return Some(value.to_string());
+        }
+    }
+    None
+}
+
+fn query_u64(req: &str, key: &str) -> Option<u64> {
+    query_value(req, key)?.parse().ok()
 }
 
 fn reexec_with_runtime() -> Result<()> {

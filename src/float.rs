@@ -6,7 +6,7 @@ use serde_json::{json, Value};
 use std::process::{Child, Command, Stdio};
 use std::sync::Mutex;
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 const TITLE_PREFIX: &str = "olu-asset-";
 const PAD_LEFT: i32 = 32;
@@ -270,7 +270,9 @@ fn spawn_qml(index: usize, spec: Value, rect: (i32, i32, i32, i32), photo: bool)
         .to_string();
     let spec_path = dir.join(format!("{id}.json"));
     std::fs::write(&spec_path, spec.to_string())?;
+    crate::watch::bump_asset();
     let root = crate::paths::repo_root();
+    crate::hypr::forget(&title);
     let child = Command::new("qml6")
         .arg(root.join("qml/Asset.qml"))
         .arg("--")
@@ -282,11 +284,9 @@ fn spawn_qml(index: usize, spec: Value, rect: (i32, i32, i32, i32), photo: bool)
         .stderr(Stdio::null())
         .spawn()
         .context("start asset window")?;
-    let pid = child.id();
-    let address = wait_for_window(pid, &title)?;
+    let opened = crate::hypr::wait_for_title(&title, Duration::from_secs(6))?;
+    let address = opened.address;
     dress(&address)?;
-    place(&address, rect.0, rect.1, rect.2, rect.3)?;
-    thread::sleep(Duration::from_millis(80));
     place(&address, rect.0, rect.1, rect.2, rect.3)?;
     fade_address(&address, false);
     keep_olu_focus();
@@ -299,8 +299,8 @@ fn spawn_qml(index: usize, spec: Value, rect: (i32, i32, i32, i32), photo: bool)
     })
 }
 
-pub fn wait_for_pid(pid: u32, title_part: &str) -> Result<String> {
-    wait_for_window(pid, title_part)
+pub fn wait_for_pid(_pid: u32, title_part: &str) -> Result<String> {
+    Ok(crate::hypr::wait_for_title(title_part, Duration::from_secs(6))?.address)
 }
 
 pub fn install_rules() {
@@ -330,7 +330,7 @@ pub fn install_rules() {
         "olu_talk_opacity = hl.window_rule({ name = \"olu-talk-opaque\", match = { title = \"^Olu$\" }, opacity = \"1.0 override 1.0 override\" })",
     );
     let _ = eval(
-        "hl.window_rule({ name = \"olu-omi\", match = { title = \"^olu-omi$\" }, float = true, border_size = 0, rounding = 0, no_focus = true, no_initial_focus = true, [\"hyprbars:no_bar\"] = true, tag = \"-omarchy-titlebar\" })",
+        "hl.window_rule({ name = \"olu-omi\", match = { title = \"^olu-omi$\" }, float = true, pin = true, border_size = 0, rounding = 0, no_focus = true, no_initial_focus = true, [\"hyprbars:no_bar\"] = true, tag = \"-omarchy-titlebar\" })",
     );
     let _ = eval(
         "olu_omi_opacity = hl.window_rule({ name = \"olu-omi-opaque\", match = { title = \"^olu-omi$\" }, opacity = \"1.0 override 1.0 override\" })",
@@ -424,21 +424,23 @@ pub fn fade_address(address: &str, out: bool) {
     if address.is_empty() {
         return;
     }
-    // The opaque rule blocks opacity changes, so fade with the rule off, then
-    // turn it back on. Hyprland names this prop opacity, not alpha.
+    // The opaque rule blocks opacity changes, so fade with the rule off.
+    // Hyprland's own fade animation draws the change. Speed 2.42 is 242 ms.
     set_opacity_lock(false);
-    let steps = 8;
-    for step in 0..=steps {
-        let t = step as f32 / steps as f32;
-        let opacity = if out { 1.0 - t } else { t };
+    let opacity = if out { "0" } else { "1" };
+    if !out {
         let _ = with_window(
             address,
-            &format!(
-                "hl.dispatch(hl.dsp.window.set_prop({{ window = w, prop = \"opacity\", value = \"{opacity:.2}\" }}));"
-            ),
+            "hl.dispatch(hl.dsp.window.set_prop({ window = w, prop = \"opacity\", value = \"0\" }));",
         );
-        thread::sleep(Duration::from_millis(30));
     }
+    let _ = with_window(
+        address,
+        &format!(
+            "hl.dispatch(hl.dsp.window.set_prop({{ window = w, prop = \"opacity\", value = \"{opacity}\" }}));"
+        ),
+    );
+    thread::sleep(Duration::from_millis(260));
     if !out {
         keep_opaque(address);
     }
@@ -446,6 +448,12 @@ pub fn fade_address(address: &str, out: bool) {
     if !out {
         keep_opaque(address);
     }
+}
+
+pub fn on_window_open() {
+    // A newly opened asset can cover Omi until the pin rule holds it.
+    // Raise Omi once for that open, not on a timer.
+    raise_omi();
 }
 
 fn keep_olu_fullscreen() {
@@ -491,6 +499,7 @@ pub fn follow_omi() {
 
 pub fn start_omi() -> Result<Child> {
     let root = crate::paths::repo_root();
+    crate::hypr::forget("olu-omi");
     let child = Command::new("qml6")
         .arg(root.join("qml/OmiWindow.qml"))
         .env("QML_XHR_ALLOW_FILE_READ", "1")
@@ -500,8 +509,8 @@ pub fn start_omi() -> Result<Child> {
         .stderr(Stdio::null())
         .spawn()
         .context("start Omi window")?;
-    let pid = child.id();
-    let address = wait_for_window(pid, "olu-omi")?;
+    let opened = crate::hypr::wait_for_title("olu-omi", Duration::from_secs(6))?;
+    let address = opened.address;
     dress(&address)?;
     follow_omi();
     raise_omi();
@@ -633,30 +642,6 @@ fn monitor_origin() -> (i32, i32) {
     )
 }
 
-fn wait_for_window(pid: u32, title_part: &str) -> Result<String> {
-    let started = Instant::now();
-    while started.elapsed() < Duration::from_secs(6) {
-        if let Some(address) = find_window(pid, title_part) {
-            return Ok(address);
-        }
-        thread::sleep(Duration::from_millis(40));
-    }
-    anyhow::bail!("The asset window did not open.")
-}
-
-fn find_window(pid: u32, title_part: &str) -> Option<String> {
-    let out = Command::new("hyprctl").args(["clients", "-j"]).output().ok()?;
-    let parsed: Value = serde_json::from_slice(&out.stdout).ok()?;
-    for client in parsed.as_array()? {
-        let client_pid = client["pid"].as_u64().unwrap_or(0) as u32;
-        let title = client["title"].as_str().unwrap_or("");
-        if title == title_part || (client_pid == pid && title.contains("olu-asset")) {
-            return client["address"].as_str().map(str::to_string);
-        }
-    }
-    None
-}
-
 fn patch_spec(path: &std::path::Path, patch: Value) -> Result<()> {
     let mut current: Value = std::fs::read_to_string(path)
         .ok()
@@ -668,6 +653,7 @@ fn patch_spec(path: &std::path::Path, patch: Value) -> Result<()> {
         }
     }
     std::fs::write(path, current.to_string())?;
+    crate::watch::bump_asset();
     Ok(())
 }
 

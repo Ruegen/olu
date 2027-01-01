@@ -36,19 +36,51 @@ Window {
     readonly property bool splitDocument: documentKind && !!(spec.image)
     readonly property bool imageOnRight: spec.image_side === "right"
 
+    property int specSeq: 0
+    property string endpoint: ""
+    property string specName: ""
+
+    function readEndpoint() {
+        const xhr = new XMLHttpRequest()
+        xhr.onreadystatechange = function () {
+            if (xhr.readyState !== XMLHttpRequest.DONE)
+                return
+            if (xhr.responseText) {
+                root.endpoint = xhr.responseText.trim()
+                root.readSpec()
+            } else {
+                specRetry.restart()
+            }
+        }
+        xhr.open("GET", "file:///run/user/1000/olu/endpoint")
+        xhr.send()
+    }
+
     function readSpec() {
         if (!specPath)
             return
+        if (!root.endpoint) {
+            root.readEndpoint()
+            return
+        }
         const xhr = new XMLHttpRequest()
         xhr.onreadystatechange = function () {
-            if (xhr.readyState !== XMLHttpRequest.DONE || !xhr.responseText)
+            if (xhr.readyState !== XMLHttpRequest.DONE)
                 return
+            if (xhr.status !== 200 || !xhr.responseText) {
+                specRetry.restart()
+                return
+            }
             try {
-                root.applySpec(JSON.parse(xhr.responseText))
+                const next = JSON.parse(xhr.responseText)
+                if (next.seq)
+                    root.specSeq = next.seq
+                root.applySpec(next)
             } catch (err) {
             }
+            root.readSpec()
         }
-        xhr.open("GET", "file://" + specPath + "?" + Date.now())
+        xhr.open("GET", root.endpoint + "/asset?name=" + root.specName + "&after=" + root.specSeq)
         xhr.send()
     }
 
@@ -92,17 +124,21 @@ Window {
         const args = Qt.application.arguments
         for (let i = 0; i < args.length; i++) {
             const value = String(args[i])
-            if (value.endsWith(".json"))
+            if (value.endsWith(".json")) {
                 root.specPath = value
+                const slash = value.lastIndexOf("/")
+                const file = slash >= 0 ? value.substring(slash + 1) : value
+                root.specName = file.replace(".json", "")
+            }
         }
-        root.readSpec()
+        root.readEndpoint()
         fadeIn.start()
     }
 
     Timer {
-        interval: 40
-        running: true
-        repeat: true
+        id: specRetry
+        interval: 400
+        repeat: false
         onTriggered: root.readSpec()
     }
 

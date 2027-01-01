@@ -1,0 +1,191 @@
+//! Hyprland window events. The desktop waits for these instead of asking for the window list on a timer.
+
+use anyhow::{Context, Result};
+use std::collections::HashMap;
+use std::io::{BufRead, BufReader};
+use std::os::unix::net::UnixStream;
+use std::sync::{Condvar, Mutex, OnceLock};
+use std::time::{Duration, Instant};
+
+#[derive(Clone, Debug)]
+pub struct OpenWindow {
+    pub address: String,
+    pub title: String,
+}
+
+struct Seen {
+    by_title: HashMap<String, OpenWindow>,
+    by_address: HashMap<String, String>,
+    opened: HashMap<String, bool>,
+}
+
+static SEEN: OnceLock<(Mutex<Seen>, Condvar)> = OnceLock::new();
+
+fn seen() -> &'static (Mutex<Seen>, Condvar) {
+    SEEN.get_or_init(|| {
+        (
+            Mutex::new(Seen {
+                by_title: HashMap::new(),
+                by_address: HashMap::new(),
+                opened: HashMap::new(),
+            }),
+            Condvar::new(),
+        )
+    })
+}
+
+pub fn start() -> Result<()> {
+    let path = event_socket()?;
+    let stream = UnixStream::connect(&path).with_context(|| format!("Hyprland event socket {path}"))?;
+    let (lock, _) = seen();
+    drop(lock.lock().expect("hypr events"));
+    std::thread::Builder::new()
+        .name("olu-hypr-events".into())
+        .spawn(move || read_events(stream))
+        .context("start Hyprland event reader")?;
+    Ok(())
+}
+
+pub fn wait_for_title(title: &str, timeout: Duration) -> Result<OpenWindow> {
+    let (lock, cv) = seen();
+    let deadline = Instant::now() + timeout;
+    let mut guard = lock.lock().expect("hypr events");
+    loop {
+        if let Some(window) = guard.by_title.get(title).cloned() {
+            if guard.opened.get(&window.address).copied() == Some(true) {
+                return Ok(window);
+            }
+        }
+        let now = Instant::now();
+        if now >= deadline {
+            anyhow::bail!("The window {title} did not open.");
+        }
+        let (next, _) = cv
+            .wait_timeout(guard, deadline.saturating_duration_since(now))
+            .expect("hypr events");
+        guard = next;
+    }
+}
+
+pub fn forget(title: &str) {
+    let (lock, _) = seen();
+    lock.lock().expect("hypr events").by_title.remove(title);
+}
+
+fn read_events(stream: UnixStream) {
+    let reader = BufReader::new(stream);
+    for line in reader.lines() {
+        let Ok(line) = line else {
+            break;
+        };
+        if let Some(window) = parse_open(&line) {
+            let (lock, cv) = seen();
+            let mut guard = lock.lock().expect("hypr events");
+            guard.opened.insert(window.address.clone(), true);
+            if let Some(title) = guard.by_address.get(&window.address).cloned() {
+                guard.by_title.insert(
+                    title.clone(),
+                    OpenWindow {
+                        address: window.address.clone(),
+                        title,
+                    },
+                );
+            } else {
+                guard.by_address.insert(window.address.clone(), window.title.clone());
+                guard.by_title.insert(window.title.clone(), window);
+            }
+            cv.notify_all();
+        } else if let Some((address, title)) = parse_title(&line) {
+            let (lock, cv) = seen();
+            let mut guard = lock.lock().expect("hypr events");
+            guard.by_title.retain(|_, window| window.address != address);
+            guard.by_address.insert(address.clone(), title.clone());
+            guard.by_title.insert(
+                title.clone(),
+                OpenWindow { address, title },
+            );
+            cv.notify_all();
+        } else if let Some(address) = parse_close(&line) {
+            let (lock, cv) = seen();
+            let mut guard = lock.lock().expect("hypr events");
+            guard.by_title.retain(|_, window| window.address != address);
+            guard.by_address.remove(&address);
+            guard.opened.remove(&address);
+            cv.notify_all();
+        }
+        if line.starts_with("openwindow>>") || line.starts_with("windowtitlev2>>") {
+            crate::float::on_window_open();
+        }
+    }
+}
+
+fn parse_open(line: &str) -> Option<OpenWindow> {
+    let rest = line.strip_prefix("openwindow>>")?;
+    let mut parts = rest.splitn(4, ',');
+    let address = normalize(parts.next()?);
+    let _workspace = parts.next()?;
+    let _class = parts.next()?;
+    let title = parts.next()?.to_string();
+    if address.is_empty() || title.is_empty() {
+        return None;
+    }
+    Some(OpenWindow {
+        address,
+        title,
+    })
+}
+
+fn parse_title(line: &str) -> Option<(String, String)> {
+    let rest = line.strip_prefix("windowtitlev2>>")?;
+    let (address, title) = rest.split_once(',')?;
+    let address = normalize(address);
+    let title = title.trim().to_string();
+    if address.is_empty() || title.is_empty() {
+        None
+    } else {
+        Some((address, title))
+    }
+}
+
+fn parse_close(line: &str) -> Option<String> {
+    let rest = line.strip_prefix("closewindow>>")?;
+    let address = normalize(rest.trim());
+    if address.is_empty() {
+        None
+    } else {
+        Some(address)
+    }
+}
+
+fn normalize(address: &str) -> String {
+    let trimmed = address.trim();
+    if trimmed.starts_with("0x") {
+        trimmed.to_string()
+    } else if trimmed.is_empty() {
+        String::new()
+    } else {
+        format!("0x{trimmed}")
+    }
+}
+
+fn event_socket() -> Result<String> {
+    let runtime = std::env::var("XDG_RUNTIME_DIR").unwrap_or_else(|_| "/run/user/1000".into());
+    let signature = std::env::var("HYPRLAND_INSTANCE_SIGNATURE")
+        .context("Hyprland is not running, so window events are unavailable")?;
+    Ok(format!("{runtime}/hypr/{signature}/.socket2.sock"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn open_event_keeps_the_window_title() {
+        let window = parse_open("openwindow>>55aa,26,olu-asset,olu-asset-0").unwrap();
+        assert_eq!(window.address, "0x55aa");
+        assert_eq!(window.title, "olu-asset-0");
+        assert_eq!(parse_close("closewindow>>55aa").as_deref(), Some("0x55aa"));
+        let renamed = parse_title("windowtitlev2>>55aa,olu-asset-0").unwrap();
+        assert_eq!(renamed, ("0x55aa".into(), "olu-asset-0".into()));
+    }
+}
