@@ -17,3 +17,10 @@ tinyasr = "0.1"
 
 [features]
 default = []
+
+# TinyASR in an unoptimized debug build falls behind the microphone.
+[profile.dev.package.tinyasr]
+opt-level = 3
+
+[profile.release]
+opt-level = 3

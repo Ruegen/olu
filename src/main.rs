@@ -1,5 +1,8 @@
 mod asr;
+mod browse;
+mod checks;
 mod defaults;
+mod grid;
 mod grok;
 mod intent;
 mod mic;
@@ -8,11 +11,18 @@ mod name;
 mod noise;
 mod notes;
 mod paths;
+mod photos;
+mod place;
+mod playback;
 mod player;
 mod session;
+mod settings;
 mod theme;
 mod tts;
+mod float;
+mod video;
 mod workspace;
+mod youtube_view;
 
 use anyhow::{Context, Result};
 use session::{Session, Shared};
@@ -33,16 +43,35 @@ fn main() -> Result<()> {
         Some("workspace") => {
             println!("{}", workspace::last_workspace()?);
         }
+        Some("grid") => {
+            let started = std::time::Instant::now();
+            if args.next().as_deref() == Some("check") {
+                let raw = std::io::read_to_string(std::io::stdin()).unwrap_or_default();
+                println!("{}", grid::check_placement(&raw));
+            } else {
+                println!("{}", grid::tool_json());
+            }
+            eprintln!("grid_ms {}", started.elapsed().as_millis());
+        }
         Some("say") => {
             let text = args.collect::<Vec<_>>().join(" ");
             let session = Session::new(theme::Theme::load());
             println!("{}", session.hear(&text));
+        }
+        Some("settings") => {
+            let rest: Vec<String> = args.collect();
+            settings::run(&rest)?;
         }
         Some("hear-wav") => {
             let path = args.next().expect("wav path");
             let asr = asr::Recognizer::load()?;
             let text = asr.transcribe_wav(std::path::Path::new(&path))?;
             println!("{text}");
+        }
+        Some("playback-check") => {
+            let path = args.next().expect("monitor wav");
+            let other = args.next().unwrap_or_else(|| "skip".into());
+            playback_check(std::path::Path::new(&path), &other)?;
         }
         Some("speak") => {
             let text = args.next().expect("text");
@@ -86,6 +115,16 @@ fn main() -> Result<()> {
                 .unwrap_or(2);
             std::thread::sleep(std::time::Duration::from_secs(quiet));
             println!("bouncing after {quiet}s");
+        }
+        Some("meter") => mic::meter_loop()?,
+        Some("collect") => {
+            let request = args.collect::<Vec<_>>().join(" ");
+            let request = if request.trim().is_empty() {
+                "https://www.news.com.au/".to_string()
+            } else {
+                request
+            };
+            println!("{}", browse::collect(&request)?);
         }
         Some("self-test") => self_test()?,
         Some("toggle") | None => desktop()?,
@@ -188,12 +227,28 @@ fn desktop() -> Result<()> {
         .unwrap_or(workspace::last_workspace()?);
     workspace::focus(talk)?;
     grok::ensure_local();
+    let speakers = player::SpeakerHold::start().ok();
+    let mut meter = Command::new(std::env::current_exe()?)
+        .arg("meter")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()?;
     let session: Shared = Arc::new(Session::new(theme::Theme::load()));
     let listener = TcpListener::bind("127.0.0.1:0")?;
     let port = listener.local_addr()?.port();
     let runtime = paths::runtime_dir();
     std::fs::create_dir_all(&runtime)?;
     std::fs::write(runtime.join("endpoint"), format!("http://127.0.0.1:{port}"))?;
+    std::fs::write(runtime.join("desktop-live"), "1")?;
+    float::install_rules();
+    let mut omi = float::start_omi()?;
+    thread::spawn(|| {
+        while paths::runtime_dir().join("desktop-live").exists() {
+            float::follow_omi();
+            thread::sleep(Duration::from_millis(16));
+        }
+    });
     let (hear_tx, hear_rx) = mpsc::channel::<HearJob>();
     let reply_session = session.clone();
     thread::spawn(move || reply_loop(reply_session, hear_rx));
@@ -233,6 +288,16 @@ fn desktop() -> Result<()> {
         .stdin(Stdio::null())
         .spawn()?;
     let _ = child.wait();
+    let _ = omi.kill();
+    let _ = omi.wait();
+    crate::youtube_view::stop();
+    crate::float::clear();
+    let _ = std::fs::remove_file(paths::runtime_dir().join("desktop-live"));
+    let _ = meter.kill();
+    let _ = meter.wait();
+    if let Some(hold) = speakers.as_ref() {
+        hold.stop();
+    }
     Ok(())
 }
 
@@ -302,70 +367,210 @@ fn listen_once(
     hear_tx: &mpsc::Sender<HearJob>,
     known: &[mic::Source],
 ) -> anyhow::Result<()> {
-    let mut child = mic::start(device)?;
+    let mut pcm = mic::connect_pcm()?;
+    let mut monitor = mic::connect_monitor().ok();
     let mut asr = tinyasr::Session::new(&recognizer.models, &["en"], Default::default());
+    let mut playback_asr = tinyasr::Session::new(&recognizer.models, &["en"], Default::default());
+    let mut playback_tail = playback::PlaybackTail::new();
+    let mut playback_turn = String::new();
     let mut was_speaking = false;
     let mut checked_sources = Instant::now();
+    let mut turn = String::new();
+    let mut last_voice = Instant::now();
+    let mut heard_voice = false;
+    // A short pause inside a sentence is not the end of the turn.
+    const END_SILENCE: Duration = Duration::from_millis(1200);
+    session.set_mode("listening");
     loop {
         if checked_sources.elapsed() >= Duration::from_millis(500) {
             let sources = mic::capture_sources().unwrap_or_default();
             session.set_mic_live(mic::external_present(&sources));
             if mic::preferred(&sources, known).as_deref() != Some(device) {
-                let _ = child.kill();
-                let _ = child.wait();
                 return Ok(());
             }
             checked_sources = Instant::now();
         }
-        let chunk = mic::read_chunk(&mut child, 1600)?;
-        if speaking.load(std::sync::atomic::Ordering::SeqCst) {
-            session.set_mic_level(0.0);
+        let chunk = mic::read_pcm(&mut pcm, 1600)?;
+        let played = match monitor.as_mut() {
+            Some(stream) => mic::read_pcm(stream, 1600).unwrap_or_else(|_| vec![0.0; 1600]),
+            None => vec![0.0; 1600],
+        };
+        // Video playback stays on screen. Listening does not pause just because a clip is up.
+        let video_up = playback::video_playing();
+        if video_up {
+            playback_tail.push(&played, mic::chunk_level(&played) > 0.04);
+            for event in playback_asr.push(&played) {
+                if let tinyasr::Event::Commit(words) = event {
+                    let text = words
+                        .into_iter()
+                        .map(|word| word.text)
+                        .collect::<Vec<_>>()
+                        .join(" ");
+                    if !text.trim().is_empty() {
+                        if !playback_turn.is_empty() {
+                            playback_turn.push(' ');
+                        }
+                        playback_turn.push_str(text.trim());
+                        playback::note_playback_match(&playback_turn);
+                    }
+                }
+            }
+        }
+        if speaking.load(std::sync::atomic::Ordering::SeqCst) || mic::playback_active() {
             was_speaking = true;
             continue;
         }
-        session.set_mic_level(chunk_level(&chunk));
         if was_speaking {
             // Drop the speaker tail still in the room after playback ends.
-            for _ in 0..8 {
-                let _ = mic::read_chunk(&mut child, 1600)?;
+            // The chunk already read is part of that tail and must not reach ASR.
+            for _ in 0..12 {
+                let _ = mic::read_pcm(&mut pcm, 1600)?;
+                if let Some(stream) = monitor.as_mut() {
+                    let _ = mic::read_pcm(stream, 1600);
+                }
             }
             asr = tinyasr::Session::new(&recognizer.models, &["en"], Default::default());
+            playback_asr = tinyasr::Session::new(&recognizer.models, &["en"], Default::default());
+            playback_turn.clear();
             was_speaking = false;
+            turn.clear();
+            heard_voice = false;
+            session.set_mode("listening");
+            continue;
+        }
+        if mic::chunk_level(&chunk) > 0.08 {
+            last_voice = Instant::now();
+            heard_voice = true;
+            session.set_mode("listening");
         }
         for event in asr.push(&chunk) {
-            if let tinyasr::Event::Commit(words) = event {
-                let text = words
-                    .into_iter()
-                    .map(|word| word.text)
-                    .collect::<Vec<_>>()
-                    .join(" ");
-                if text.trim().is_empty() {
-                    continue;
+            match event {
+                tinyasr::Event::Commit(words) => {
+                    let text = words
+                        .into_iter()
+                        .map(|word| word.text)
+                        .collect::<Vec<_>>()
+                        .join(" ");
+                    if !text.trim().is_empty() {
+                        if !turn.is_empty() {
+                            turn.push(' ');
+                        }
+                        turn.push_str(text.trim());
+                        last_voice = Instant::now();
+                        heard_voice = true;
+                    }
                 }
-                let _ = std::fs::write(paths::runtime_dir().join("heard"), text.trim());
-                if session.password_open() {
-                    continue;
+                tinyasr::Event::Partial { open, tail } => {
+                    if !open.is_empty() || !tail.is_empty() {
+                        last_voice = Instant::now();
+                        heard_voice = true;
+                    }
                 }
-                let _ = hear_tx.send(HearJob::Text {
-                    text: text.trim().to_string(),
-                    reply: None,
-                });
+                _ => {}
             }
+        }
+        // Wait until the speaker has actually stopped, then take the whole turn.
+        if heard_voice && !turn.trim().is_empty() && last_voice.elapsed() >= END_SILENCE {
+            let text = turn.trim().to_string();
+            turn.clear();
+            heard_voice = false;
+            asr = tinyasr::Session::new(&recognizer.models, &["en"], Default::default());
+            if heard_own_voice(&text) || session.password_open() {
+                continue;
+            }
+            if video_up && command_from_playback(recognizer, &text, &playback_turn, &playback_tail) {
+                let _ = std::fs::write(paths::runtime_dir().join("heard-ignored"), &text);
+                session.set_mode("listening");
+                continue;
+            }
+            let _ = std::fs::write(paths::runtime_dir().join("heard"), &text);
+            // Thinking eyes are the visible sign that the turn was accepted.
+            session.set_mode("thinking");
+            let _ = hear_tx.send(HearJob::Text {
+                text,
+                reply: None,
+            });
         }
     }
 }
 
-fn chunk_level(chunk: &[f32]) -> f32 {
-    if chunk.is_empty() {
-        return 0.0;
+/// Feed a recorded speaker-monitor wav through the same reject path used while listening.
+fn playback_check(path: &std::path::Path, other: &str) -> Result<()> {
+    let recognizer = asr::Recognizer::load()?;
+    let samples = asr::Recognizer::wav_samples(path)?;
+    let played = recognizer.transcribe_samples(&samples)?;
+    playback::write_video_flag(true, false);
+    if !played.trim().is_empty() {
+        playback::note_playback_match(&played);
     }
-    let mean = chunk.iter().map(|sample| sample * sample).sum::<f32>() / chunk.len() as f32;
-    // Normal speech should move the waves. Quiet room noise stays near the bottom.
-    let rms = mean.sqrt();
-    if rms < 0.004 {
-        return 0.0;
+    let mut tail = playback::PlaybackTail::new();
+    for chunk in samples.chunks(1600) {
+        tail.push(chunk, mic::chunk_level(chunk) > 0.04);
     }
-    ((rms - 0.004) * 12.0).clamp(0.0, 1.0)
+    let video_heard = played.trim().to_string();
+    let ignored = !video_heard.is_empty()
+        && command_from_playback(&recognizer, &video_heard, &video_heard, &tail);
+    let other_ignored = command_from_playback(&recognizer, other, &video_heard, &tail);
+    let other_intent = format!("{:?}", intent::parse(other));
+    let video_intent = format!("{:?}", intent::parse(&video_heard));
+    println!("monitor_heard: {video_heard}");
+    println!("video_intent: {video_intent}");
+    println!("video_command_ignored: {ignored}");
+    println!("other_command: {other}");
+    println!("other_intent: {other_intent}");
+    println!("other_command_ignored: {other_ignored}");
+    playback::write_video_flag(false, true);
+    if video_heard.is_empty() {
+        anyhow::bail!("the speaker monitor recording had no speech");
+    }
+    if !ignored {
+        anyhow::bail!("a line spoken by the playback was not ignored");
+    }
+    if other_ignored {
+        anyhow::bail!("the separate command was rejected as playback");
+    }
+    Ok(())
+}
+
+fn command_from_playback(
+    recognizer: &asr::Recognizer,
+    heard: &str,
+    playback_turn: &str,
+    tail: &playback::PlaybackTail,
+) -> bool {
+    if playback::heard_from_playback(heard) || playback::texts_match(heard, playback_turn) {
+        return true;
+    }
+    if !tail.recent_voice() {
+        return false;
+    }
+    let played = recognizer
+        .transcribe_samples(&tail.samples())
+        .unwrap_or_default();
+    if !played.trim().is_empty() {
+        playback::note_playback_match(&played);
+    }
+    playback::texts_match(heard, &played)
+}
+
+fn heard_own_voice(heard: &str) -> bool {
+    let spoken = std::fs::read_to_string(paths::runtime_dir().join("last-spoken")).unwrap_or_default();
+    let heard_n = normalize_heard(heard);
+    let spoken_n = normalize_heard(&spoken);
+    if heard_n.is_empty() || spoken_n.is_empty() {
+        return false;
+    }
+    spoken_n.contains(&heard_n) || heard_n.contains(&spoken_n)
+}
+
+fn normalize_heard(text: &str) -> String {
+    text.chars()
+        .filter(|ch| ch.is_ascii_alphanumeric() || ch.is_ascii_whitespace())
+        .flat_map(|ch| ch.to_lowercase())
+        .collect::<String>()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 fn idle_watch(session: Shared) {
@@ -446,6 +651,12 @@ fn handle_http(
                 let id = last - 10 + slot;
                 let _ = workspace::focus(id);
             }
+        }
+        ("200 OK", "ok".into())
+    } else if req.starts_with("POST /omi-place") {
+        let body = req.split("\r\n\r\n").nth(1).unwrap_or("").trim();
+        if !body.is_empty() {
+            let _ = std::fs::write(paths::runtime_dir().join("omi-place.json"), body);
         }
         ("200 OK", "ok".into())
     } else if req.starts_with("POST /password") {
