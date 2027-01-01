@@ -3,7 +3,10 @@ use std::process::{Command, Stdio};
 /// A real place for this computer, or "unknown".
 /// The username, home path, and hostname are not a place.
 pub fn computer_place() -> String {
-    lookup().unwrap_or_else(|| "unknown".into())
+    static PLACE: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    PLACE
+        .get_or_init(|| lookup().unwrap_or_else(|| "unknown".into()))
+        .clone()
 }
 
 fn lookup() -> Option<String> {

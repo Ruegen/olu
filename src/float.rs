@@ -639,10 +639,20 @@ pub fn follow_omi() {
         return;
     }
     let (ox, oy) = monitor_origin();
-    let x = ox + place["x"].as_i64().unwrap_or(0) as i32;
-    let y = oy + place["y"].as_i64().unwrap_or(0) as i32;
-    let w = place["w"].as_i64().unwrap_or(108).max(40) as i32;
-    let h = place["h"].as_i64().unwrap_or(108).max(40) as i32;
+    let bouncing = place["bouncing"].as_bool() == Some(true);
+    let screen = crate::grid::current_screen();
+    let x = if bouncing { ox } else { ox + place["x"].as_i64().unwrap_or(0) as i32 };
+    let y = if bouncing { oy } else { oy + place["y"].as_i64().unwrap_or(0) as i32 };
+    let w = if bouncing {
+        screen.logical_w
+    } else {
+        place["w"].as_i64().unwrap_or(108).max(40) as i32
+    };
+    let h = if bouncing {
+        screen.logical_h
+    } else {
+        place["h"].as_i64().unwrap_or(108).max(40) as i32
+    };
     let _ = eval(&format!(
         "local omi = hl.get_window(\"title:olu-omi\"); if omi then hl.dispatch(hl.dsp.window.resize({{ x = {w}, y = {h}, relative = false, window = omi }})); hl.dispatch(hl.dsp.window.move({{ x = {x}, y = {y}, relative = false, window = omi }})); hl.dispatch(hl.dsp.window.alter_zorder({{ mode = \"top\", window = omi }})); end"
     ));
