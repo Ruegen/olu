@@ -849,7 +849,8 @@ mod tests {
         unsafe {
             std::env::set_var("OLU_SILENT", "1");
         }
-        let previous = std::fs::read_to_string(crate::paths::runtime_dir().join("mic-choice")).ok();
+        let choice_path = crate::paths::runtime_dir().join("mic-choice");
+        let previous = std::fs::read_to_string(&choice_path).ok();
         let session = Session::new(crate::theme::Theme::load());
         let prompt = session.hear("change my settings");
         assert_eq!(prompt, "Which setting?");
@@ -865,10 +866,15 @@ mod tests {
             .to_string();
         assert_ne!(mic, "none", "no microphone was available to change");
         let changed = session.hear(&format!("change microphone to {mic}"));
-        let stored = std::fs::read_to_string(crate::paths::runtime_dir().join("mic-choice"))
-            .unwrap_or_default();
-        if let Some(previous) = previous {
-            let _ = std::fs::write(crate::paths::runtime_dir().join("mic-choice"), previous);
+        let stored = std::fs::read_to_string(&choice_path).unwrap_or_default();
+        // A test must not leave the live microphone on Analog.
+        match &previous {
+            Some(previous) => {
+                let _ = std::fs::write(&choice_path, previous);
+            }
+            None => {
+                let _ = std::fs::remove_file(&choice_path);
+            }
         }
         unsafe {
             std::env::remove_var("OLU_SILENT");
@@ -878,23 +884,33 @@ mod tests {
             "setting change did not apply: {changed}"
         );
         assert!(!stored.trim().is_empty(), "microphone choice was not saved");
+        assert_eq!(
+            std::fs::read_to_string(&choice_path).ok(),
+            previous,
+            "settings test left the microphone choice changed"
+        );
     }
 
     #[test]
     fn mic_level_and_unplugged_state_are_visible() {
-        let _ = std::fs::remove_file(crate::paths::runtime_dir().join("mic-level"));
+        let meter = crate::paths::runtime_dir().join("mic-level");
+        let previous = std::fs::read_to_string(&meter).ok();
         let session = Session::new(crate::theme::Theme::load());
+        // The live meter owns this file. Drive the same file the view reads.
+        std::fs::write(&meter, "0 0").unwrap();
         assert!(session.view().mic_missing);
-        session.set_mic_live(true);
-        session.set_mic_level(0.42);
+        std::fs::write(&meter, "1 0.42").unwrap();
         let live = session.view();
         assert!(live.mic_live);
         assert!(!live.mic_missing);
         assert!((live.mic_level - 0.42).abs() < 0.01);
-        session.set_mic_live(false);
+        std::fs::write(&meter, "0 0").unwrap();
         let gone = session.view();
         assert!(!gone.mic_live);
         assert!(gone.mic_missing);
         assert_eq!(gone.mic_level, 0.0);
+        if let Some(previous) = previous {
+            let _ = std::fs::write(&meter, previous);
+        }
     }
 }

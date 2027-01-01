@@ -50,10 +50,10 @@ Window {
     property var articles: []
     property bool articleMode: false
     readonly property var articleSlots: [
-        { x: 0.18, y: 0.08 },
-        { x: 0.58, y: 0.14 },
-        { x: 0.20, y: 0.48 },
-        { x: 0.58, y: 0.56 }
+        { x: 0.10, y: 0.08 },
+        { x: 0.54, y: 0.12 },
+        { x: 0.12, y: 0.50 },
+        { x: 0.54, y: 0.56 }
     ]
 
     function readEndpoint() {
@@ -263,38 +263,20 @@ Window {
             required property int index
             required property string modelData
             readonly property var slot: root.articleSlots[index] || root.articleSlots[0]
-            width: Math.min(360, root.width * 0.28)
-            height: 148
+            width: Math.min(460, root.width * 0.36)
+            height: articleLabel.implicitHeight
             x: Math.round(slot.x * root.width)
             y: Math.round(slot.y * root.height)
             opacity: root.articleMode ? 1 : 0
             Behavior on opacity { NumberAnimation { duration: 450; easing.type: Easing.Linear } }
 
-            // Slight drop shadow behind the thin line.
-            Rectangle {
-                anchors.fill: parent
-                anchors.leftMargin: 3
-                anchors.topMargin: 3
-                color: "#66000000"
-            }
-            Rectangle {
-                anchors.fill: parent
-                color: "transparent"
-                border.width: 1
-                border.color: root.accentColor
-            }
             Text {
                 id: articleLabel
-                anchors.left: parent.left
-                anchors.right: parent.right
-                anchors.top: parent.top
-                anchors.margins: 18
+                width: parent.width
                 wrapMode: Text.WordWrap
-                maximumLineCount: 4
-                elide: Text.ElideRight
                 color: root.foregroundColor
                 font.family: root.systemFont
-                font.pixelSize: 22
+                font.pixelSize: 28
                 text: modelData
             }
         }
@@ -303,6 +285,7 @@ Window {
     // Copy of the top-left desktop switch icons. The real bar stays behind fullscreen.
     Row {
         id: desktopSwitch
+        visible: !root.articleMode
         z: 20
         x: 34
         y: 3
@@ -368,7 +351,7 @@ Window {
 
     Item {
         id: micSignal
-        visible: root.micLive
+        visible: root.micLive && !root.articleMode
         anchors.top: parent.top
         anchors.right: parent.right
         anchors.margins: 28
@@ -395,7 +378,7 @@ Window {
 
     Item {
         id: micBadge
-        visible: root.micMissing
+        visible: root.micMissing && !root.articleMode
         anchors.top: parent.top
         anchors.right: parent.right
         anchors.margins: 28
