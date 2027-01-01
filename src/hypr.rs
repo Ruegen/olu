@@ -116,6 +116,27 @@ fn read_events(stream: UnixStream) {
         if line.starts_with("openwindow>>") || line.starts_with("windowtitlev2>>") {
             crate::float::on_window_open();
         }
+        if line.starts_with("createworkspacev2>>") || line.starts_with("destroyworkspacev2>>") {
+            crate::float::settle_last_workspace();
+        }
+        if let Some((address, workspace, title)) = parse_open_place(&line) {
+            let last = crate::float::talk_workspace();
+            if last > 0 && workspace == last && !crate::workspace::is_olu_title(&title) {
+                crate::float::settle_last_workspace();
+            }
+            let _ = address;
+        }
+        if let Some((address, workspace)) = parse_move(&line) {
+            let title = title_for(&address);
+            let last = crate::float::talk_workspace();
+            if crate::workspace::is_olu_title(&title) {
+                if last > 0 && workspace != last {
+                    crate::float::keep_on_last_workspace(&address, &title);
+                }
+            } else if last > 0 && workspace == last {
+                crate::float::settle_last_workspace();
+            }
+        }
     }
 }
 
@@ -133,6 +154,42 @@ fn parse_open(line: &str) -> Option<OpenWindow> {
         address,
         title,
     })
+}
+
+fn title_for(address: &str) -> String {
+    let (lock, _) = seen();
+    lock.lock()
+        .expect("hypr events")
+        .by_address
+        .get(address)
+        .cloned()
+        .unwrap_or_default()
+}
+
+fn parse_open_place(line: &str) -> Option<(String, i64, String)> {
+    let rest = line.strip_prefix("openwindow>>")?;
+    let mut parts = rest.splitn(4, ',');
+    let address = normalize(parts.next()?);
+    let workspace = parts.next()?.trim().parse().ok()?;
+    let _class = parts.next()?;
+    let title = parts.next()?.to_string();
+    if address.is_empty() {
+        None
+    } else {
+        Some((address, workspace, title))
+    }
+}
+
+fn parse_move(line: &str) -> Option<(String, i64)> {
+    let rest = line.strip_prefix("movewindowv2>>")?;
+    let mut parts = rest.splitn(3, ',');
+    let address = normalize(parts.next()?);
+    let workspace = parts.next()?.trim().parse().ok()?;
+    if address.is_empty() {
+        None
+    } else {
+        Some((address, workspace))
+    }
 }
 
 fn parse_title(line: &str) -> Option<(String, String)> {
@@ -187,5 +244,9 @@ mod tests {
         assert_eq!(parse_close("closewindow>>55aa").as_deref(), Some("0x55aa"));
         let renamed = parse_title("windowtitlev2>>55aa,olu-asset-0").unwrap();
         assert_eq!(renamed, ("0x55aa".into(), "olu-asset-0".into()));
+        assert_eq!(
+            parse_move("movewindowv2>>55aa,22,22"),
+            Some(("0x55aa".into(), 22))
+        );
     }
 }

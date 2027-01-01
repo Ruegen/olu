@@ -34,7 +34,7 @@ mod tests {
         let endpoint = std::fs::read_to_string(runtime.join("endpoint")).expect("olu endpoint");
         let endpoint = endpoint.trim().trim_start_matches("http://");
         let _ = Command::new("hyprctl")
-            .args(["dispatch", "hl.dsp.focus({ workspace = \"26\" })"])
+            .args(["dispatch", &format!("hl.dsp.focus({{ workspace = \"{}\" }})", crate::float::talk_workspace())])
             .status();
         hear(endpoint, "clear");
         std::thread::sleep(Duration::from_millis(1100));

@@ -30,11 +30,16 @@ struct Stage {
 static STAGE: Mutex<Option<Stage>> = Mutex::new(None);
 
 pub fn talk_workspace() -> i64 {
-    std::env::var("OLU_WORKSPACE")
-        .ok()
-        .and_then(|value| value.parse().ok())
-        .or_else(|| crate::workspace::last_workspace().ok())
-        .unwrap_or(26)
+    if let Some(id) = crate::workspace::held() {
+        return id;
+    }
+    match crate::workspace::last_workspace() {
+        Ok(id) => {
+            crate::workspace::remember(id);
+            id
+        }
+        Err(_) => 0,
+    }
 }
 
 pub fn clear() {
@@ -331,12 +336,90 @@ pub fn install_rules() {
         "olu_talk_opacity = hl.window_rule({ name = \"olu-talk-opaque\", match = { title = \"^Olu$\" }, opacity = \"1.0 override 1.0 override\" })",
     );
     let _ = eval(
-        "hl.window_rule({ name = \"olu-omi\", match = { title = \"^olu-omi$\" }, float = true, pin = true, border_size = 0, rounding = 0, no_focus = true, no_initial_focus = true, [\"hyprbars:no_bar\"] = true, tag = \"-omarchy-titlebar\" })",
+        "hl.window_rule({ name = \"olu-omi\", match = { title = \"^olu-omi$\" }, float = true, border_size = 0, rounding = 0, no_focus = true, no_initial_focus = true, [\"hyprbars:no_bar\"] = true, tag = \"-omarchy-titlebar\" })",
     );
     let _ = eval(
         "olu_omi_opacity = hl.window_rule({ name = \"olu-omi-opaque\", match = { title = \"^olu-omi$\" }, opacity = \"1.0 override 1.0 override\" })",
     );
     set_opacity_lock(true);
+    let workspace = talk_workspace();
+    if workspace > 0 {
+        set_workspace_rules(workspace);
+    }
+}
+
+fn set_workspace_rules(workspace: i64) {
+    let _ = eval(
+        "hl.window_rule({ name = \"olu-talk-workspace\", enabled = false }); \
+         hl.window_rule({ name = \"olu-omi-workspace\", enabled = false }); \
+         hl.window_rule({ name = \"olu-asset-workspace\", enabled = false })",
+    );
+    let _ = eval(&format!(
+        "hl.window_rule({{ name = \"olu-talk-workspace\", match = {{ title = \"^Olu$\" }}, workspace = \"{workspace} silent\" }})"
+    ));
+    let _ = eval(&format!(
+        "hl.window_rule({{ name = \"olu-omi-workspace\", match = {{ title = \"^olu-omi$\" }}, workspace = \"{workspace} silent\" }})"
+    ));
+    let _ = eval(&format!(
+        "hl.window_rule({{ name = \"olu-asset-workspace\", match = {{ title = \".*olu-asset.*\" }}, workspace = \"{workspace} silent\" }})"
+    ));
+}
+
+/// Keep Olu on the desktop after every other desktop on this monitor.
+pub fn settle_last_workspace() {
+    let Ok(last) = crate::workspace::last_workspace() else {
+        return;
+    };
+    let previous = crate::workspace::held();
+    crate::workspace::remember(last);
+    if previous != Some(last) {
+        set_workspace_rules(last);
+        crate::watch::bump_state();
+    }
+    let Ok(clients) = hypr_clients() else {
+        return;
+    };
+    for client in clients {
+        let title = client["title"].as_str().unwrap_or("");
+        if !crate::workspace::is_olu_title(title) {
+            continue;
+        }
+        let address = client["address"].as_str().unwrap_or("");
+        let workspace = client["workspace"]["id"].as_i64().unwrap_or(0);
+        if workspace != last {
+            keep_on_last_workspace(address, title);
+        }
+    }
+}
+
+fn hypr_clients() -> Result<Vec<Value>> {
+    let out = Command::new("hyprctl")
+        .args(["clients", "-j"])
+        .output()
+        .context("hyprctl clients")?;
+    let value: Value = serde_json::from_slice(&out.stdout)?;
+    Ok(value.as_array().cloned().unwrap_or_default())
+}
+
+pub fn keep_on_last_workspace(address: &str, title: &str) {
+    if !is_olu_window(title) {
+        return;
+    }
+    let workspace = talk_workspace();
+    if workspace <= 0 || address.is_empty() {
+        return;
+    }
+    let _ = with_window(
+        address,
+        &format!(
+            "hl.dispatch(hl.dsp.window.move({{ workspace = \"{workspace}\", follow = false, window = w }}));"
+        ),
+    );
+    raise_omi();
+}
+
+fn is_olu_window(title: &str) -> bool {
+    title == "Olu" || title == "olu-omi" || title.contains("olu-asset")
 }
 
 fn set_opacity_lock(on: bool) {
@@ -360,6 +443,9 @@ fn keep_opaque(address: &str) {
 
 pub fn dress(address: &str) -> Result<()> {
     let workspace = talk_workspace();
+    if workspace <= 0 {
+        anyhow::bail!("Olu has no desktop to open on");
+    }
     with_window(
         address,
         &format!(
