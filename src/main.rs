@@ -189,6 +189,7 @@ fn desktop() -> Result<()> {
         .unwrap_or(workspace::last_workspace()?);
     workspace::focus(talk)?;
     grok::ensure_local();
+    let mut speakers = player::keep_desk_speakers_awake().ok();
     let mut meter = Command::new(std::env::current_exe()?)
         .arg("meter")
         .stdin(Stdio::null())
@@ -242,6 +243,10 @@ fn desktop() -> Result<()> {
     let _ = child.wait();
     let _ = meter.kill();
     let _ = meter.wait();
+    if let Some(child) = speakers.as_mut() {
+        let _ = child.kill();
+        let _ = child.wait();
+    }
     Ok(())
 }
 

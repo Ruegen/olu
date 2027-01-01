@@ -173,7 +173,7 @@ Window {
         target: replyText
         property: "opacity"
         to: 0
-        duration: 280
+        duration: 700
         easing.type: Easing.InCubic
         onFinished: {
             root.shownLine = root.pendingLine;
@@ -188,7 +188,7 @@ Window {
         target: replyText
         property: "opacity"
         to: 1
-        duration: 320
+        duration: 800
         easing.type: Easing.OutCubic
     }
 
