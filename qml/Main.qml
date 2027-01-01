@@ -55,6 +55,7 @@ Window {
     property string videoPath: ""
     property string videoState: ""
     property bool videoFullscreen: false
+    readonly property bool assetFullscreen: root.videoFullscreen
     property int videoCommandSeq: 0
     property bool articleMode: false
     readonly property bool youtubeVideo: root.videoPath.indexOf("https://www.youtube.com/embed/") === 0
@@ -130,8 +131,8 @@ Window {
             : ((clip.implicitWidth > 1 && clip.implicitHeight > 1)
                 ? clip.implicitWidth / clip.implicitHeight
                 : 16 / 9);
-        const edge = 12;
-        const top = Math.round(root.height * root.playTop);
+        const edge = 8;
+        const top = 28;
         const right = root.width - edge - root.shadowPadRight;
         const screenBottom = root.height - edge - root.shadowPadBottom;
         const oluRight = omi.x + omi.width + root.oluGap;
@@ -272,6 +273,7 @@ Window {
 
     Omi {
         id: omi
+        visible: !root.assetFullscreen
         width: root.articleMode ? 108 : 300
         height: root.articleMode ? 108 : 300
         x: root.bouncing ? bounce.x : (root.articleMode ? 42 : (root.width - width) / 2 + (root.lineText ? -220 : 0))
@@ -459,7 +461,7 @@ Window {
             + "window.oluSkip=function(){ if(player&&player.getCurrentTime) player.seekTo(player.getCurrentTime()+10,true); };"
             + "window.onYouTubeIframeAPIReady=function(){"
             + "player=new YT.Player('player',{videoId:'" + id + "',width:'100%',height:'100%',"
-            + "playerVars:{autoplay:1,mute:" + mute + ",rel:0,playsinline:1,enablejsapi:1,origin:'https://olu.local'},"
+            + "playerVars:{autoplay:1,mute:" + mute + ",rel:0,playsinline:1,enablejsapi:1,controls:0,iv_load_policy:3,fs:0,origin:'https://olu.local'},"
             + "events:{onReady:function(e){ if(" + mute + ") e.target.mute(); e.target.playVideo(); pressPlay(); }}});};"
             + "var tag=document.createElement('script'); tag.src='https://www.youtube.com/iframe_api';"
             + "document.head.appendChild(tag);"
@@ -542,16 +544,19 @@ Window {
             readonly property int imageHeight: Math.round(articleItem.imageWidth * 0.68)
             readonly property int imageGap: Math.round(root.width * 0.012)
             readonly property real contentHeight: Math.max(hasImage ? imageHeight : 0, lineColumn.implicitHeight)
-            readonly property var fitted: root.fitPiece(
-                (modelData.x || 0) * root.width,
-                (modelData.y || 0) * root.height,
-                (modelData.width || 0.30) * root.width,
-                contentHeight
-            )
+            readonly property var fitted: root.assetFullscreen && index === 0
+                ? { x: 0, y: 0, w: root.width, h: root.height }
+                : root.fitPiece(
+                    (modelData.x || 0) * root.width,
+                    (modelData.y || 0) * root.height,
+                    (modelData.width || 0.30) * root.width,
+                    contentHeight
+                )
             width: fitted.w
-            height: Math.min(contentHeight, fitted.h)
+            height: root.assetFullscreen && index === 0 ? fitted.h : Math.min(contentHeight, fitted.h)
             x: fitted.x
             y: fitted.y
+            visible: !root.assetFullscreen || index === 0
             clip: false
             opacity: root.articleMode ? 1 : 0
             Behavior on opacity { NumberAnimation { duration: 450; easing.type: Easing.Linear } }
@@ -634,19 +639,23 @@ Window {
         model: root.scene
         delegate: Item {
             required property var modelData
-            readonly property var fitted: root.fitPiece(
-                (modelData.x || 0) * root.width,
-                (modelData.y || 0) * root.height,
-                (modelData.width || (modelData.image ? 0.74 : 0.16)) * root.width,
-                (modelData.height || (modelData.image ? 0.56 : 0.10)) * root.height
-            )
+            readonly property bool front: (modelData.z || 0) >= 2 || root.scene.length === 1
+            readonly property var fitted: root.assetFullscreen && front
+                ? { x: 0, y: 0, w: root.width, h: root.height }
+                : root.fitPiece(
+                    (modelData.x || 0) * root.width,
+                    (modelData.y || 0) * root.height,
+                    (modelData.width || (modelData.image ? 0.74 : 0.16)) * root.width,
+                    (modelData.height || (modelData.image ? 0.56 : 0.10)) * root.height
+                )
             x: fitted.x
             y: fitted.y
             width: fitted.w
             height: fitted.h
             readonly property bool media: root.pieceIsMedia(modelData)
             clip: !media
-            z: modelData.z || 0
+            z: root.assetFullscreen && front ? 20 : (modelData.z || 0)
+            visible: !root.assetFullscreen || front
             opacity: root.articleMode ? 1 : 0
 
             readonly property bool hasShape: !!(modelData.shape)
@@ -774,6 +783,7 @@ Window {
     // Copy of the top-left desktop switch icons. The real bar stays behind fullscreen.
     Row {
         id: desktopSwitch
+        visible: !root.assetFullscreen
         z: 20
         x: 34
         y: 3

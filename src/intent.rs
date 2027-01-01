@@ -45,6 +45,7 @@ pub fn parse(text: &str) -> Intent {
         "email" | "read email" | "check email" => Intent::Email,
         "sudo" | "password" => Intent::Password,
         "code" | "coding" => Intent::Code,
+        other if wants_fullscreen(other) => Intent::Fullscreen,
         other if wants_photos(other) => Intent::Photos,
         other if wants_video(other) => Intent::Video(text.trim().to_string()),
         other if wants_display(other) => Intent::Scene(text.trim().to_string()),
@@ -56,6 +57,11 @@ pub fn parse(text: &str) -> Intent {
         }
         _ => Intent::Talk(text.trim().to_string()),
     }
+}
+
+fn wants_fullscreen(text: &str) -> bool {
+    let lower = text.to_ascii_lowercase();
+    lower.contains("fullscreen") || lower.contains("full screen")
 }
 
 fn wants_photos(text: &str) -> bool {
@@ -118,6 +124,8 @@ mod tests {
         );
         assert_eq!(parse("fullscreen"), Intent::Fullscreen);
         assert_eq!(parse("full screen"), Intent::Fullscreen);
+        assert_eq!(parse("full screen the YouTube"), Intent::Fullscreen);
+        assert_eq!(parse("fullscreen the photo"), Intent::Fullscreen);
         assert_eq!(parse("press play"), Intent::Resume);
         assert_eq!(parse("skip"), Intent::Skip);
         assert_eq!(parse("skip ahead"), Intent::Skip);

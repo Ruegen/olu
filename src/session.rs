@@ -323,8 +323,10 @@ impl Session {
             Intent::Video(request) => self.play_video(&request),
             Intent::Fullscreen => {
                 let mut inner = self.inner.lock().expect("session");
-                if inner.view.video.is_empty() || inner.view.video_state == "stopped" {
-                    return "nothing is playing".into();
+                let video_up = !inner.view.video.is_empty() && inner.view.video_state != "stopped";
+                let asset_up = !inner.view.scene.is_empty() || !inner.view.articles.is_empty();
+                if !video_up && !asset_up {
+                    return "nothing to show".into();
                 }
                 inner.view.video_fullscreen = true;
                 "fullscreen".into()

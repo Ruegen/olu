@@ -45,7 +45,7 @@ pub fn youtube_embed(request: &str, muted: bool) -> Result<String> {
 pub fn embed_url(id: &str, muted: bool) -> String {
     let mute = if muted { 1 } else { 0 };
     format!(
-        "https://www.youtube.com/embed/{id}?autoplay=1&mute={mute}&rel=0&playsinline=1&enablejsapi=1&origin=https://olu.local"
+        "https://www.youtube.com/embed/{id}?autoplay=1&mute={mute}&rel=0&playsinline=1&enablejsapi=1&controls=0&iv_load_policy=3&fs=0&origin=https://olu.local"
     )
 }
 
@@ -213,6 +213,7 @@ mod tests {
         assert!(url.starts_with("https://www.youtube.com/embed/M7lc1UVf-VE?"));
         assert!(url.contains("mute=1"));
         assert!(url.contains("origin=https://olu.local"));
+        assert!(url.contains("controls=0"));
         assert!(!url.contains("watch?v="));
     }
 
