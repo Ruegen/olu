@@ -18,7 +18,7 @@ Say a request such as "add the mail integration" and the agent looks on this com
 
 When you ask to see something, Olu opens it in a floating window over the talk desktop: photos, a diagram, a chart, a video, or a written piece such as a letter. The video plays in its own window. The windows have no title bar and no border. Say next to bring the next photo forward. A written page can also hold a picture when that belongs with the words. The layout is chosen for the request, not from a fixed template.
 
-Text is spaced so it can be read. A chart or diagram may overlap other pieces, including labels and marks drawn on it. Those marks can drift, pulse, rise, or spin when the movement helps the diagram. Omi stays in its own window above those pieces, in the corner, unless you ask for fullscreen.
+Text is spaced so it can be read. A chart or diagram may overlap other pieces, including labels and marks drawn on it. Those marks can drift, pulse, rise, or spin when the movement helps the diagram. Omi stays in its own window above those pieces, in the corner, unless you ask for fullscreen. Omi and the photo, video, chart, and other asset windows stay only on the Olu desktop.
 
 Super+Alt+M opens the talk desktop. Super plus the last desktop number does the same.
 

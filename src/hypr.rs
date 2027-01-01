@@ -126,6 +126,12 @@ fn read_events(stream: UnixStream) {
             }
             let _ = address;
         }
+        if let Some(address) = parse_pin(&line) {
+            let title = title_for(&address);
+            if crate::workspace::is_olu_title(&title) {
+                crate::float::keep_on_last_workspace(&address, &title);
+            }
+        }
         if let Some((address, workspace)) = parse_move(&line) {
             let title = title_for(&address);
             let last = crate::float::talk_workspace();
@@ -177,6 +183,20 @@ fn parse_open_place(line: &str) -> Option<(String, i64, String)> {
         None
     } else {
         Some((address, workspace, title))
+    }
+}
+
+fn parse_pin(line: &str) -> Option<String> {
+    let rest = line.strip_prefix("pin>>")?;
+    let (address, state) = rest.split_once(',')?;
+    if state.trim() != "1" {
+        return None;
+    }
+    let address = normalize(address);
+    if address.is_empty() {
+        None
+    } else {
+        Some(address)
     }
 }
 
@@ -248,5 +268,7 @@ mod tests {
             parse_move("movewindowv2>>55aa,22,22"),
             Some(("0x55aa".into(), 22))
         );
+        assert_eq!(parse_pin("pin>>55aa,1").as_deref(), Some("0x55aa"));
+        assert_eq!(parse_pin("pin>>55aa,0"), None);
     }
 }
