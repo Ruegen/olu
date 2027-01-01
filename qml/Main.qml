@@ -418,7 +418,7 @@ Window {
             required property var modelData
             readonly property bool hasImage: !!(modelData.image)
             readonly property bool imageRight: modelData.image_side === "right"
-            readonly property int imageWidth: Math.round(Math.min(Math.round((modelData.width || 0.36) * root.width) * 0.55, root.width * 0.36))
+            readonly property int imageWidth: Math.round(Math.min(Math.round((modelData.width || 0.42) * root.width) * 0.58, root.width * 0.42))
             readonly property int imageHeight: Math.round(articleItem.imageWidth * 0.68)
             readonly property int imageGap: Math.round(root.width * 0.012)
             readonly property real contentHeight: Math.max(hasImage ? imageHeight : 0, lineColumn.implicitHeight)
@@ -517,8 +517,8 @@ Window {
             readonly property var fitted: root.fitPiece(
                 (modelData.x || 0) * root.width,
                 (modelData.y || 0) * root.height,
-                (modelData.width || (modelData.image ? 0.48 : 0.16)) * root.width,
-                (modelData.height || (modelData.image ? 0.42 : 0.10)) * root.height
+                (modelData.width || (modelData.image ? 0.74 : 0.16)) * root.width,
+                (modelData.height || (modelData.image ? 0.56 : 0.10)) * root.height
             )
             x: fitted.x
             y: fitted.y
