@@ -80,28 +80,92 @@ fn find_youtube_id(request: &str) -> Result<String> {
         });
         return id.ok_or_else(|| anyhow::anyhow!("The test YouTube video id is not valid."));
     }
-    let raw = crate::grok::choose_youtube(request)?;
-    let _ = std::fs::write(crate::paths::runtime_dir().join("youtube.json"), &raw);
-    if let Some(id) = video_id_in(&raw) {
-        return Ok(id);
+    if let Ok(raw) = crate::grok::choose_youtube(request) {
+        let _ = std::fs::write(crate::paths::runtime_dir().join("youtube.json"), &raw);
+        if let Some(id) = id_from_search_reply(&raw) {
+            return Ok(id);
+        }
     }
-    if let Some(start) = raw.find('{') {
-        if let Some(end) = raw.rfind('}') {
-            if let Ok(parsed) = serde_json::from_str::<serde_json::Value>(&raw[start..=end]) {
-                if let Some(id) = parsed["id"].as_str() {
-                    if is_video_id(id) {
-                        return Ok(id.to_string());
-                    }
-                }
-                if let Some(url) = parsed["url"].as_str() {
-                    if let Some(id) = video_id_in(url) {
-                        return Ok(id);
-                    }
-                }
+    search_youtube_id(request)
+}
+
+fn id_from_search_reply(raw: &str) -> Option<String> {
+    if let Some(id) = video_id_in(raw) {
+        return Some(id);
+    }
+    let start = raw.find('{')?;
+    let end = raw.rfind('}')?;
+    let parsed: serde_json::Value = serde_json::from_str(&raw[start..=end]).ok()?;
+    if let Some(id) = parsed["id"].as_str() {
+        if is_video_id(id) {
+            return Some(id.to_string());
+        }
+    }
+    parsed["url"].as_str().and_then(video_id_in)
+}
+
+/// Public web search for a YouTube watch link. The video file is not downloaded.
+fn search_youtube_id(request: &str) -> Result<String> {
+    let query = format!("{} youtube video", request.trim());
+    for (name, url) in [
+        ("q", "https://lite.duckduckgo.com/lite/"),
+        ("query", "https://www.startpage.com/sp/search"),
+    ] {
+        if let Ok(html) = fetch_search(url, name, &query) {
+            let _ = std::fs::write(
+                crate::paths::runtime_dir().join("youtube-search.html"),
+                html.as_bytes(),
+            );
+            if let Some(id) = first_embeddable_id(&html) {
+                return Ok(id);
             }
         }
     }
     anyhow::bail!("No YouTube video was found.");
+}
+
+fn fetch_search(url: &str, param: &str, query: &str) -> Result<String> {
+    let out = Command::new("curl")
+        .args([
+            "-fsSL",
+            "--max-time",
+            "20",
+            "-A",
+            "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+            "--get",
+            "--data-urlencode",
+            &format!("{param}={query}"),
+            url,
+        ])
+        .stdin(Stdio::null())
+        .output()
+        .context("youtube search")?;
+    if !out.status.success() {
+        anyhow::bail!("search failed");
+    }
+    Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+}
+
+fn first_embeddable_id(html: &str) -> Option<String> {
+    let mut seen = Vec::new();
+    let mut rest = html;
+    while let Some(id) = video_id_in(rest) {
+        if !seen.iter().any(|found| found == &id) {
+            seen.push(id.clone());
+            if confirm_embeddable(&id).is_ok() {
+                return Some(id);
+            }
+        }
+        if let Some(at) = rest.find(&id) {
+            rest = &rest[at + id.len()..];
+        } else {
+            break;
+        }
+        if seen.len() >= 6 {
+            break;
+        }
+    }
+    None
 }
 
 fn confirm_embeddable(id: &str) -> Result<()> {
