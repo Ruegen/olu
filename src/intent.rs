@@ -21,14 +21,15 @@ pub fn parse(text: &str) -> Intent {
         "clear" | "olu clear" | "please clear" => Intent::Clear,
         "close" | "olu close" | "please close" => Intent::Close,
         "hotkeys" | "olu hotkeys" | "what are the hotkeys" | "show hotkeys" => Intent::Hotkeys,
-        "olu settings" | "settings" | "marvis settings" => Intent::Settings,
+        "olu settings" | "settings" | "marvis settings" | "change my settings"
+        | "change settings" | "olu change my settings" => Intent::Settings,
         "take notes" | "take a note" | "olu take notes" => Intent::TakeNote,
         "see notes" | "show notes" | "olu see notes" => Intent::SeeNotes(String::new()),
         "email" | "read email" | "check email" => Intent::Email,
         "sudo" | "password" => Intent::Password,
         "code" | "coding" => Intent::Code,
-        other if other.starts_with("browse ") => {
-            Intent::Browse(other.trim_start_matches("browse ").to_string())
+        other if other.starts_with("browse ") || crate::browse::wants_collection(other) => {
+            Intent::Browse(text.trim().to_string())
         }
         other if other.starts_with("see notes ") => {
             Intent::SeeNotes(other.trim_start_matches("see notes ").to_string())
@@ -56,5 +57,10 @@ mod tests {
         assert_eq!(parse(" clear "), Intent::Clear);
         assert_eq!(parse("close"), Intent::Close);
         assert!(matches!(parse("tell me a joke"), Intent::Talk(_)));
+        assert_eq!(parse("change my settings"), Intent::Settings);
+        assert!(matches!(
+            parse("collect the news from news.com.au"),
+            Intent::Browse(_)
+        ));
     }
 }

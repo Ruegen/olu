@@ -47,6 +47,14 @@ Window {
     property string pendingLine: ""
     property string leavingLine: ""
     property string micFile: "file:///run/user/1000/olu/mic-level"
+    property var articles: []
+    property bool articleMode: false
+    readonly property var articleSlots: [
+        { x: 0.18, y: 0.08 },
+        { x: 0.58, y: 0.14 },
+        { x: 0.20, y: 0.48 },
+        { x: 0.58, y: 0.56 }
+    ]
 
     function readEndpoint() {
         const xhr = new XMLHttpRequest();
@@ -82,7 +90,10 @@ Window {
             root.foregroundColor = root.state.foreground || "#ddd6bf";
             root.systemFont = root.state.font || root.systemFont;
             root.fieldColor = root.state.background || "#131918";
-            root.lineText = root.state.text || "";
+            root.articles = root.state.articles || [];
+            root.articleMode = root.articles.length > 0;
+            // Articles use their own cards. The spoken line stays empty while they are up.
+            root.lineText = root.articleMode ? "" : (root.state.text || "");
             root.talkMode = root.state.mode || "listening";
             // The kit has no speaking face. Speech uses the calm idle face so
             // thinking eyes dropping is the visible start of the reply.
@@ -142,10 +153,14 @@ Window {
 
     Omi {
         id: omi
-        width: 280
-        height: 280
-        x: root.bouncing ? bounce.x : (root.width - width) / 2 + (root.lineText ? -220 : 0)
-        y: root.bouncing ? bounce.y : (root.height - height) / 2
+        width: root.articleMode ? 108 : 280
+        height: root.articleMode ? 108 : 280
+        x: root.bouncing ? bounce.x : (root.articleMode ? 42 : (root.width - width) / 2 + (root.lineText ? -220 : 0))
+        y: root.bouncing ? bounce.y : (root.articleMode ? root.height - height - 42 : (root.height - height) / 2)
+        Behavior on width { NumberAnimation { duration: 220; easing.type: Easing.OutCubic } }
+        Behavior on height { NumberAnimation { duration: 220; easing.type: Easing.OutCubic } }
+        Behavior on x { NumberAnimation { duration: 220; easing.type: Easing.OutCubic } }
+        Behavior on y { NumberAnimation { duration: 220; easing.type: Easing.OutCubic } }
         color: root.accentColor
         mode: root.talkMode === "speaking" ? "idle" : root.talkMode
         Behavior on anchors.horizontalCenterOffset {
@@ -240,6 +255,49 @@ Window {
         font.family: root.systemFont
         font.pixelSize: 28
         text: root.shownLine
+    }
+
+    Repeater {
+        model: root.articles
+        delegate: Item {
+            required property int index
+            required property string modelData
+            readonly property var slot: root.articleSlots[index] || root.articleSlots[0]
+            width: Math.min(360, root.width * 0.28)
+            height: 148
+            x: Math.round(slot.x * root.width)
+            y: Math.round(slot.y * root.height)
+            opacity: root.articleMode ? 1 : 0
+            Behavior on opacity { NumberAnimation { duration: 450; easing.type: Easing.Linear } }
+
+            // Slight drop shadow behind the thin line.
+            Rectangle {
+                anchors.fill: parent
+                anchors.leftMargin: 3
+                anchors.topMargin: 3
+                color: "#66000000"
+            }
+            Rectangle {
+                anchors.fill: parent
+                color: "transparent"
+                border.width: 1
+                border.color: root.accentColor
+            }
+            Text {
+                id: articleLabel
+                anchors.left: parent.left
+                anchors.right: parent.right
+                anchors.top: parent.top
+                anchors.margins: 18
+                wrapMode: Text.WordWrap
+                maximumLineCount: 4
+                elide: Text.ElideRight
+                color: root.foregroundColor
+                font.family: root.systemFont
+                font.pixelSize: 22
+                text: modelData
+            }
+        }
     }
 
     // Copy of the top-left desktop switch icons. The real bar stays behind fullscreen.

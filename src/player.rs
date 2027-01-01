@@ -86,7 +86,9 @@ impl Player {
         } else {
             samples.len() as f32 / rate as f32
         };
-        if std::env::var_os("OLU_SILENT").is_some() {
+        if std::env::var_os("OLU_SILENT").is_some()
+            || crate::paths::runtime_dir().join("silent").exists()
+        {
             mark_reply_started();
             on_progress(1.0);
             return Ok(());

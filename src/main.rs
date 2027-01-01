@@ -1,4 +1,5 @@
 mod asr;
+mod browse;
 mod defaults;
 mod grok;
 mod intent;
@@ -88,6 +89,15 @@ fn main() -> Result<()> {
             println!("bouncing after {quiet}s");
         }
         Some("meter") => mic::meter_loop()?,
+        Some("collect") => {
+            let request = args.collect::<Vec<_>>().join(" ");
+            let request = if request.trim().is_empty() {
+                "https://www.news.com.au/".to_string()
+            } else {
+                request
+            };
+            println!("{}", browse::collect(&request)?);
+        }
         Some("self-test") => self_test()?,
         Some("toggle") | None => desktop()?,
         Some(other) => anyhow::bail!("unknown command {other}"),
