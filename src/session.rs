@@ -692,13 +692,8 @@ impl Session {
         if std::env::var_os("OLU_TEST_REPLY").is_some() {
             return Ok(());
         }
-        let raw = crate::grok::choose_text_place(text)?;
-        let json = extract_json(&raw)?;
-        let parsed: serde_json::Value = serde_json::from_str(&json)?;
-        let x = parsed["x"].as_f64().unwrap_or(-1.0) as f32;
-        let y = parsed["y"].as_f64().unwrap_or(-1.0) as f32;
-        let width = parsed["width"].as_f64().unwrap_or(-1.0) as f32;
-        let (x, y, width, height) = fit_piece(x, y, width, 0.16)?;
+        let (x, y, width, height) = place_measured_reply(text)?;
+        let (x, y, width, height) = fit_piece(x, y, width, height)?;
         check_visible(x, y, width, height)?;
         let mut inner = self.inner.lock().expect("session");
         inner.view.place_x = x;
@@ -828,7 +823,7 @@ impl Session {
             self.speak_answer("I will look for that integration.");
         }
         let before = crate::settings::integrations();
-        let agent = crate::grok::change_settings(request);
+        let agent = crate::grok::change_settings_locally(request);
         let after = crate::settings::integrations();
         let spoken = integration_change_reply(&before, &after, agent.as_ref().err().map(|err| err.to_string()));
         {
@@ -1267,6 +1262,81 @@ fn parse_photos(raw: &str, photos: &[String]) -> anyhow::Result<Vec<crate::brows
         });
     }
     Ok(scene)
+}
+
+fn place_measured_reply(text: &str) -> anyhow::Result<(f32, f32, f32, f32)> {
+    let screen = crate::grid::current_screen();
+    let font = crate::theme::Theme::load().font;
+    // The centered Omi is 300 px. The reply sits in the space to its right,
+    // and the wrap width is that remaining space.
+    let omi_right = 0.5 + 150.0 / screen.logical_w as f32;
+    let gap = 28.0 / screen.logical_w as f32;
+    let right = 0.96 - 68.0 / screen.logical_w as f32;
+    let x = omi_right + gap;
+    let max_width = ((right - x) * screen.logical_w as f32).floor() as i32;
+    if max_width < 120 {
+        anyhow::bail!("There is no room beside Omi for the reply.");
+    }
+    let (text_w, text_h) = measure_text(text, &font, 28, max_width)?;
+    let width = (text_w as f32 / screen.logical_w as f32).clamp(0.08, (right - x).max(0.08));
+    let height = (text_h as f32 / screen.logical_h as f32).clamp(0.06, 0.28);
+    let y = ((1.0 - height) / 2.0).max(0.16);
+    if y + height > 0.92 || x + width > right + 0.001 {
+        anyhow::bail!("The reply does not fit beside Omi.");
+    }
+    Ok((x, y, width, height))
+}
+
+fn measure_text(text: &str, font: &str, px: i32, max_width: i32) -> anyhow::Result<(i32, i32)> {
+    let font_path = std::process::Command::new("fc-match")
+        .args(["-f", "%{file}", font])
+        .output()
+        .map_err(|err| anyhow::anyhow!("find the reply font: {err}"))?;
+    if !font_path.status.success() {
+        anyhow::bail!("The reply font could not be found.");
+    }
+    let font_file = String::from_utf8_lossy(&font_path.stdout).trim().to_string();
+    let script = r#"
+import sys
+from PIL import ImageFont
+font = ImageFont.truetype(sys.argv[1], int(sys.argv[2]))
+text = sys.argv[3]
+limit = int(sys.argv[4])
+words = text.split()
+lines = []
+current = ""
+for word in words:
+    trial = word if not current else current + " " + word
+    width = font.getlength(trial)
+    if width <= limit or not current:
+        current = trial
+    else:
+        lines.append(current)
+        current = word
+if current:
+    lines.append(current)
+if not lines:
+    lines = [""]
+width = max(font.getlength(line) for line in lines)
+ascent, descent = font.getmetrics()
+height = (ascent + descent) * len(lines)
+print(int(round(width)), int(round(height)))
+"#;
+    let out = std::process::Command::new("python3")
+        .args(["-c", script, &font_file, &px.to_string(), text, &max_width.to_string()])
+        .output()
+        .map_err(|err| anyhow::anyhow!("measure the reply: {err}"))?;
+    if !out.status.success() {
+        anyhow::bail!("The reply could not be measured.");
+    }
+    let text = String::from_utf8_lossy(&out.stdout);
+    let mut parts = text.split_whitespace();
+    let width = parts.next().and_then(|value| value.parse().ok()).unwrap_or(0);
+    let height = parts.next().and_then(|value| value.parse().ok()).unwrap_or(0);
+    if width <= 0 || height <= 0 {
+        anyhow::bail!("The reply measurement was empty.");
+    }
+    Ok((width, height))
 }
 
 fn fit_piece(x: f32, y: f32, width: f32, height: f32) -> anyhow::Result<(f32, f32, f32, f32)> {

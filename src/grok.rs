@@ -224,23 +224,6 @@ pub fn choose_photo_layout(photos: &[String]) -> Result<String> {
     Ok(reply)
 }
 
-/// Ask Grok where a reply or other text should sit in the play area.
-pub fn choose_text_place(text: &str) -> Result<String> {
-    let prompt = format!(
-        "You are placing one piece of text in Olu's play area. You decide the place. Reply with JSON only, no markdown.\n\
-         Rules:\n\
-         - x, y, and width are fractions of the screen, from 0 to 1.\n\
-         - Keep y at least 0.14 so the text is not against the top marks.\n\
-         - Keep the text inside x 0.04 to 0.96 and y 0.14 to 0.92.\n\
-         - Do not cover the lower-left corner where Omi sits.\n\
-         JSON shape: {{\"x\":0.34,\"y\":0.42,\"width\":0.36}}\n\
-         Text: {text}"
-    );
-    let reply = reasoning_with_tools(&prompt)?;
-    note_route("grok-4.7 layout");
-    Ok(reply)
-}
-
 /// Ask Grok which articles to show and where they go. The caller checks the rules.
 pub fn choose_article_layout(articles: &[crate::browse::Article]) -> Result<String> {
     let _ = crate::grid::tool_json();
@@ -353,66 +336,118 @@ fn reasoning_with_tools(prompt: &str) -> Result<String> {
 
 /// Let the agent change Olu settings. It must find the integration on this computer
 /// and add it through `olu settings`. No app is named here.
-pub fn change_settings(request: &str) -> Result<String> {
+/// Settings changes use the small local model. Grok is not called.
+pub fn change_settings_locally(request: &str) -> Result<String> {
     if let Ok(fixed) = std::env::var("OLU_TEST_SETTINGS") {
         return Ok(fixed);
     }
-    let exe = std::env::current_exe().context("olu path")?;
-    let exe = exe.display();
-    let home = std::env::var("HOME").unwrap_or_else(|_| "/".into());
-    let system = format!(
-        "You change Olu settings. Finish the request in this run. Do not stop to ask for approval.\n\
-         Integrations live under Olu Settings. An integration is an MCP server or a CLI already on this computer.\n\
-         Change settings only by running this program:\n\
-         {exe} settings --help\n\
-         {exe} settings\n\
-         Read that help, then search this computer for a real MCP server or CLI that matches the request.\n\
-         A command may be on PATH or an absolute path that exists. Do not invent a command, path, or app name.\n\
-         Do not use a built-in list. None is provided.\n\
-         If you find one match, add it with `{exe} settings integrations add`.\n\
-         If several match, add the one that clearly fits the request. If none match, add nothing.\n\
-         After adding, run `{exe} settings` and confirm the integration is listed.\n\
-         Do not send email. Do not open a mail app. Do not change the microphone or the voice.\n\
-         Do not edit the settings file yourself.\n\
-         Reply with one short sentence."
+    let found = find_local_commands(request);
+    if found.is_empty() {
+        anyhow::bail!("no matching command is on this computer");
+    }
+    let listed = found
+        .iter()
+        .map(|(name, path)| format!("{name} {path}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let prompt = format!(
+        "Choose one command that matches the request. Reply with JSON only.\n\
+         Use only a command from this list. Do not invent a name or path.\n\
+         If none fit, reply {{\"name\":\"\",\"command\":\"\"}}.\n\
+         JSON shape: {{\"name\":\"short name\",\"command\":\"command\"}}\n\
+         Request: {request}\n\
+         Commands:\n{listed}"
     );
-    let prompt = format!("Request: {request}");
-    let out = Command::new("grok")
-        .args([
-            "-m",
-            REASONING_MODEL,
-            "--reasoning-effort",
-            "low",
-            "--system-prompt-override",
-            &system,
-            "-p",
-            &prompt,
-            "--output-format",
-            "plain",
-            "--max-turns",
-            "16",
-            "--permission-mode",
-            "bypassPermissions",
-            "--always-approve",
-            "--no-memory",
-            "--no-subagents",
-            "--disable-web-search",
-            "--cwd",
-            &home,
-        ])
-        .output()
-        .context("start grok")?;
-    if !out.status.success() {
-        let err = String::from_utf8_lossy(&out.stderr);
-        anyhow::bail!("grok failed: {err}");
+    let raw = local_reply_long(&prompt)?;
+    note_route("local llama3.2 settings");
+    let json = raw
+        .find('{')
+        .and_then(|start| raw.rfind('}').map(|end| raw[start..=end].to_string()))
+        .unwrap_or(raw);
+    let parsed: serde_json::Value = serde_json::from_str(&json).context("settings choice")?;
+    let name = parsed["name"].as_str().unwrap_or("").trim();
+    let command = parsed["command"].as_str().unwrap_or("").trim();
+    if name.is_empty() || command.is_empty() {
+        anyhow::bail!("the local model did not choose a command");
     }
-    let text = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    let command = found
+        .iter()
+        .find(|(found_name, found_path)| {
+            command == found_path
+                || command == found_name
+                || command.contains(found_path)
+                || command.split_whitespace().any(|part| part == found_name || part == found_path)
+        })
+        .map(|(_, path)| path.clone())
+        .ok_or_else(|| anyhow::anyhow!("the local model chose a command that was not found"))?;
+    crate::settings::add_integration(crate::settings::Integration {
+        name: name.to_string(),
+        kind: "cli".into(),
+        command,
+        args: Vec::new(),
+        url: String::new(),
+    })?;
+    Ok(format!("Added {name}."))
+}
+
+fn find_local_commands(request: &str) -> Vec<(String, String)> {
+    let words: Vec<String> = request
+        .split(|ch: char| !ch.is_ascii_alphanumeric())
+        .map(|word| word.to_ascii_lowercase())
+        .filter(|word| word.len() >= 3)
+        .filter(|word| {
+            !matches!(
+                word.as_str(),
+                "add" | "the" | "and" | "for" | "with" | "from" | "this" | "that" | "please" | "settings" | "integration" | "integrations"
+            )
+        })
+        .collect();
+    let mut found = Vec::new();
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    for dir in std::env::split_paths(&path) {
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let name = entry.file_name().to_string_lossy().to_string();
+            let lower = name.to_ascii_lowercase();
+            if words.iter().any(|word| lower.contains(word)) {
+                let path = entry.path();
+                if path.is_file() && !found.iter().any(|(_, existing)| existing == &path.display().to_string()) {
+                    found.push((name, path.display().to_string()));
+                }
+            }
+        }
+        if found.len() >= 12 {
+            break;
+        }
+    }
+    found.truncate(12);
+    found
+}
+
+fn local_reply_long(prompt: &str) -> Result<String> {
+    ensure_ollama()?;
+    let body = json!({
+        "model": LOCAL_MODEL,
+        "prompt": prompt,
+        "stream": false,
+        "keep_alive": "30m",
+        "options": {
+            "num_predict": 80,
+            "temperature": 0.1
+        }
+    })
+    .to_string();
+    let raw = http_post("/api/generate", &body)?;
+    let parsed: serde_json::Value = serde_json::from_str(&raw).context("ollama json")?;
+    let text = parsed["response"].as_str().unwrap_or("").trim().to_string();
     if text.is_empty() {
-        anyhow::bail!("grok returned no text");
+        anyhow::bail!("local reply was empty");
     }
-    note_route("grok-4.7 settings");
     Ok(text)
 }
+
 
 /// Use an integration the person already added, then return a desktop display.
 /// The integrations come from settings. No app is named here.
