@@ -35,6 +35,8 @@ Bind Super+Alt+M to `olu toggle`. The talk desktop stays the last workspace on t
 
 Speech models: Telegram TinyASR `en-fa` and Silero VAD. Spoken voice: Kokoro Heart (`af_heart`). The voice tries the GPU first. If that GPU path cannot run the model, Heart still speaks from a CPU fallback so a reply is heard.
 
+Each talk turn is appended on this computer to `~/.local/state/olu/interaction.log`: the microphone in use, recognized words, the reply, and whether speech started. The log does not store microphone audio.
+
 Tests that do not need a microphone:
 
 ```bash

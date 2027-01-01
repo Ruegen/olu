@@ -25,6 +25,13 @@ pub fn runtime_dir() -> PathBuf {
     base.join("olu")
 }
 
+pub fn state_dir() -> PathBuf {
+    let base = std::env::var_os("XDG_STATE_HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| home().join(".local/state"));
+    base.join("olu")
+}
+
 pub fn theme_colors() -> PathBuf {
     let state = std::env::var_os("XDG_STATE_HOME")
         .map(PathBuf::from)
