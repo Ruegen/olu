@@ -6,9 +6,9 @@ pub enum Intent {
     Hotkeys,
     Settings,
     Integration(String),
+    UseIntegration(String),
     TakeNote,
     SeeNotes(String),
-    Email,
     Browse(String),
     Scene(String),
     Video(String),
@@ -43,10 +43,10 @@ pub fn parse(text: &str) -> Intent {
         | "change settings" | "olu change my settings" => Intent::Settings,
         "take notes" | "take a note" | "olu take notes" => Intent::TakeNote,
         "see notes" | "show notes" | "olu see notes" => Intent::SeeNotes(String::new()),
-        "email" | "read email" | "check email" => Intent::Email,
         "sudo" | "password" => Intent::Password,
         "code" | "coding" => Intent::Code,
         other if wants_integration_change(other) => Intent::Integration(text.trim().to_string()),
+        other if wants_integration_use(other) => Intent::UseIntegration(text.trim().to_string()),
         other if wants_fullscreen(other) => Intent::Fullscreen,
         other if wants_photos(other) && !wants_written_piece(other) => Intent::Photos,
         other if wants_video(other) => Intent::Video(text.trim().to_string()),
@@ -84,6 +84,22 @@ fn wants_integration_change(text: &str) -> bool {
     ]
     .iter()
     .any(|verb| lower.contains(verb) || lower.starts_with(verb.trim()))
+}
+
+/// A request to use an added integration. Mail is a request, not a built-in client.
+fn wants_integration_use(text: &str) -> bool {
+    let lower = text.to_ascii_lowercase();
+    let words: Vec<&str> = lower
+        .split(|ch: char| !ch.is_alphanumeric())
+        .filter(|word| !word.is_empty())
+        .collect();
+    if words.iter().any(|word| matches!(*word, "mail" | "email" | "inbox")) {
+        return true;
+    }
+    crate::settings::integrations().iter().any(|item| {
+        let name = item.name.trim().to_ascii_lowercase();
+        !name.is_empty() && lower.contains(&name)
+    })
 }
 
 fn wants_fullscreen(text: &str) -> bool {
@@ -182,7 +198,14 @@ mod tests {
             parse("Add the document integration."),
             Intent::Integration("Add the document integration.".into())
         );
-        assert!(matches!(parse("check email"), Intent::Email));
+        assert_eq!(
+            parse("check email"),
+            Intent::UseIntegration("check email".into())
+        );
+        assert_eq!(
+            parse("read my mail"),
+            Intent::UseIntegration("read my mail".into())
+        );
         assert!(matches!(parse("tell me a joke"), Intent::Talk(_)));
         assert!(matches!(
             parse("collect the news from news.com.au"),

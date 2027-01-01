@@ -414,6 +414,127 @@ pub fn change_settings(request: &str) -> Result<String> {
     Ok(text)
 }
 
+/// Use an integration the person already added, then return a desktop display.
+/// The integrations come from settings. No app is named here.
+pub fn use_integration(request: &str, installed: &[crate::settings::Integration]) -> Result<String> {
+    let exe = std::env::current_exe().context("olu path")?;
+    let exe = exe.display();
+    let grid = crate::grid::tool_json();
+    let listed = serde_json::to_string_pretty(installed).unwrap_or_else(|_| "[]".into());
+    let work = prepare_integration_workspace(installed)?;
+    let system = format!(
+        "You use an Olu integration that is already added. Finish the request in this run. Do not stop to ask for approval.\n\
+         Use only these added integrations:\n{listed}\n\
+         For a CLI, run it only with:\n\
+         {exe} settings integrations run --name NAME -- ARG...\n\
+         Read that command's help if you need the arguments. Do not invent a command or path.\n\
+         For an MCP server, use the MCP tools from that added server.\n\
+         Do not use any other MCP server or app.\n\
+         Read only. Do not send mail. Do not archive, trash, or change messages.\n\
+         Put the real result on Olu's grid. Reply with JSON only.\n\
+         Grid: {grid}\n\
+         Rules:\n\
+         - Place each item with col, row, col_span, and row_span.\n\
+         - Keep y at least 0.14. Keep every piece fully on the screen. Do not cover Omi.\n\
+         - Show the retrieved result as readable text. Do not invent messages or documents.\n\
+         - If no added integration fits, reply with JSON that has an empty items list and say so in spoken.\n\
+         JSON shape: {{\"spoken\":\"Here it is.\",\"items\":[{{\"kind\":\"text\",\"text\":\"retrieved text\",\"shape\":\"\",\"image\":\"\",\"motion\":\"none\",\"col\":1,\"row\":1,\"col_span\":8,\"row_span\":4}}]}}\n"
+    );
+    let prompt = format!("Request: {request}");
+    let mut cmd = Command::new("grok");
+    cmd.args([
+        "-m",
+        REASONING_MODEL,
+        "--reasoning-effort",
+        "low",
+        "--system-prompt-override",
+        &system,
+        "-p",
+        &prompt,
+        "--output-format",
+        "plain",
+        "--max-turns",
+        "16",
+        "--permission-mode",
+        "bypassPermissions",
+        "--always-approve",
+        "--no-memory",
+        "--no-subagents",
+        "--disable-web-search",
+        "--cwd",
+        work.to_str().unwrap_or("/"),
+    ]);
+    let out = cmd.output().context("start grok")?;
+    let _ = std::fs::remove_dir_all(&work);
+    if !out.status.success() {
+        let err = String::from_utf8_lossy(&out.stderr);
+        anyhow::bail!("grok failed: {err}");
+    }
+    let text = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    if text.is_empty() {
+        anyhow::bail!("grok returned no text");
+    }
+    note_route("grok-4.7 integration");
+    Ok(text)
+}
+
+fn prepare_integration_workspace(installed: &[crate::settings::Integration]) -> Result<std::path::PathBuf> {
+    let dir = crate::paths::repo_root().join("dest/integration-run");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join(".grok"))?;
+    let mcp: Vec<&crate::settings::Integration> = installed
+        .iter()
+        .filter(|item| item.kind == "mcp")
+        .collect();
+    if !mcp.is_empty() {
+        let mut toml = String::new();
+        for item in mcp {
+            let key = mcp_key(&item.name);
+            toml.push_str(&format!("[mcp_servers.{key}]\n"));
+            if !item.url.is_empty() {
+                toml.push_str(&format!("url = \"{}\"\n", toml_escape(&item.url)));
+            }
+            if !item.command.is_empty() {
+                toml.push_str(&format!("command = \"{}\"\n", toml_escape(&item.command)));
+            }
+            if !item.args.is_empty() {
+                let args = item
+                    .args
+                    .iter()
+                    .map(|arg| format!("\"{}\"", toml_escape(arg)))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                toml.push_str(&format!("args = [{args}]\n"));
+            }
+            toml.push_str("enabled = true\n\n");
+        }
+        std::fs::write(dir.join(".grok/config.toml"), toml)?;
+    }
+    Ok(dir)
+}
+
+fn mcp_key(name: &str) -> String {
+    let key: String = name
+        .chars()
+        .map(|ch| {
+            if ch.is_ascii_alphanumeric() {
+                ch.to_ascii_lowercase()
+            } else {
+                '-'
+            }
+        })
+        .collect();
+    if key.is_empty() {
+        "integration".into()
+    } else {
+        key
+    }
+}
+
+fn toml_escape(value: &str) -> String {
+    value.replace('\\', "\\\\").replace('"', "\\\"")
+}
+
 fn reasoning_reply(prompt: &str) -> Result<String> {
     let out = Command::new("grok")
         .args([

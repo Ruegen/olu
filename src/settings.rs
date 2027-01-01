@@ -90,8 +90,10 @@ pub fn help() -> &'static str {
      olu settings integrations add --name NAME --kind mcp --command COMMAND [--arg ARG]...\n\
      olu settings integrations add --name NAME --kind mcp --url URL\n\
      olu settings integrations remove --name NAME\n\
+     olu settings integrations run --name NAME -- ARG...\n\
      \n\
      A CLI or MCP command must already exist on this computer, as a path or on PATH.\n\
+     Run uses only the stored command. It refuses to send mail.\n\
      The settings file is under the Olu config directory."
 }
 
@@ -119,6 +121,13 @@ pub fn run(args: &[String]) -> Result<()> {
             let name = flag_value(rest, "--name").context("remove needs --name")?;
             remove_integration(&name)?;
             println!("removed {name}");
+            Ok(())
+        }
+        [section, action, rest @ ..] if section == "integrations" && action == "run" => {
+            let name = flag_value(rest, "--name").context("run needs --name")?;
+            let args = run_args(rest);
+            let output = run_integration(&name, &args)?;
+            print!("{output}");
             Ok(())
         }
         _ => bail!("unknown settings command. Run olu settings --help"),
@@ -151,6 +160,62 @@ fn parse_add(args: &[String]) -> Result<Integration> {
         args: command_args,
         url,
     })
+}
+
+fn run_args(args: &[String]) -> Vec<String> {
+    if let Some(index) = args.iter().position(|arg| arg == "--") {
+        return args[index + 1..].to_vec();
+    }
+    let mut kept = Vec::new();
+    let mut skip_next = false;
+    for arg in args {
+        if skip_next {
+            skip_next = false;
+            continue;
+        }
+        if arg == "--name" {
+            skip_next = true;
+            continue;
+        }
+        kept.push(arg.clone());
+    }
+    kept
+}
+
+pub fn run_integration(name: &str, args: &[String]) -> Result<String> {
+    if args.iter().any(|arg| arg.eq_ignore_ascii_case("send")) {
+        bail!("sending is not allowed");
+    }
+    let item = integrations()
+        .into_iter()
+        .find(|entry| entry.name.eq_ignore_ascii_case(name.trim()))
+        .with_context(|| format!("no integration named {name}"))?;
+    if item.kind != "cli" {
+        bail!("{} is an MCP server. Use that server, not a CLI run.", item.name);
+    }
+    if item.command.is_empty() {
+        bail!("{} has no command", item.name);
+    }
+    let out = std::process::Command::new(&item.command)
+        .args(&item.args)
+        .args(args)
+        .output()
+        .with_context(|| format!("start {}", item.command))?;
+    if !out.status.success() {
+        let err = String::from_utf8_lossy(&out.stderr);
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        bail!(
+            "{} failed: {}{}",
+            item.name,
+            err.trim(),
+            if stdout.trim().is_empty() {
+                String::new()
+            } else {
+                format!(" {}", stdout.trim())
+            }
+        );
+    }
+    Ok(String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
 fn flag_value(args: &[String], flag: &str) -> Option<String> {
@@ -301,6 +366,26 @@ mod tests {
             assert_eq!(integration_names(), "True");
             remove_integration("True").unwrap();
             assert!(integrations().is_empty());
+        });
+    }
+
+    #[test]
+    fn run_uses_the_stored_command_and_refuses_send() {
+        with_temp_config(|| {
+            add_integration(Integration {
+                name: "Echo".into(),
+                kind: "cli".into(),
+                command: "echo".into(),
+                args: Vec::new(),
+                url: String::new(),
+            })
+            .expect("echo is on PATH");
+            let out = run_integration("Echo", &["hello".into()]).expect("run stored command");
+            assert!(out.contains("hello"), "{out}");
+            let err = run_integration("Echo", &["send".into()])
+                .unwrap_err()
+                .to_string();
+            assert!(err.contains("sending is not allowed"), "{err}");
         });
     }
 }
