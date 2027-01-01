@@ -271,9 +271,13 @@ Window {
                 root.lastSlot = root.state.last_slot;
             root.speakersReady = root.state.speakers_ready === true;
             root.pushOmiPlace();
-            if (root.state.reaction) {
+            if (root.state.reaction && root.state.reaction !== root.seenReaction) {
+                root.seenReaction = root.state.reaction;
                 root.omiReaction = root.state.reaction;
                 root.omiReactionSeq += 1;
+            } else if (!root.state.reaction) {
+                root.seenReaction = "";
+                root.omiReaction = "";
             }
             const open = root.state.password === true;
             root.passwordVisible = open;
@@ -348,6 +352,7 @@ Window {
 
     property int omiReactionSeq: 0
     property string omiReaction: ""
+    property string seenReaction: ""
 
     function omiFace() {
         const mode = root.talkMode || "idle"
