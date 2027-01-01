@@ -315,13 +315,13 @@ pub fn install_rules() {
     // Overlay windows must not take focus. Otherwise each photo steals the
     // talk desktop and Olu looks like it closed.
     let _ = eval(
-        "hl.window_rule({ name = \"olu-asset-bare\", match = { title = \".*olu-asset.*\" }, float = true, border_size = 0, rounding = 0, no_focus = true, no_initial_focus = true, [\"hyprbars:no_bar\"] = true, tag = \"-omarchy-titlebar\" })",
+        "hl.window_rule({ name = \"olu-asset-bare\", match = { title = \".*olu-asset.*\" }, float = true, pin = false, border_size = 0, rounding = 0, no_focus = true, no_initial_focus = true, [\"hyprbars:no_bar\"] = true, tag = \"-omarchy-titlebar\" })",
     );
     let _ = eval(
-        "hl.window_rule({ name = \"olu-asset-class\", match = { class = \"^olu-asset$\" }, float = true, border_size = 0, rounding = 0, no_focus = true, no_initial_focus = true, [\"hyprbars:no_bar\"] = true, tag = \"-omarchy-titlebar\" })",
+        "hl.window_rule({ name = \"olu-asset-class\", match = { class = \"^olu-asset$\" }, float = true, pin = false, border_size = 0, rounding = 0, no_focus = true, no_initial_focus = true, [\"hyprbars:no_bar\"] = true, tag = \"-omarchy-titlebar\" })",
     );
     let _ = eval(
-        "hl.window_rule({ name = \"olu-asset-qml\", match = { class = \"org.qt-project.qml\", title = \".*olu-asset.*\" }, float = true, border_size = 0, rounding = 0, no_focus = true, no_initial_focus = true, [\"hyprbars:no_bar\"] = true, tag = \"-omarchy-titlebar\" })",
+        "hl.window_rule({ name = \"olu-asset-qml\", match = { class = \"org.qt-project.qml\", title = \".*olu-asset.*\" }, float = true, pin = false, border_size = 0, rounding = 0, no_focus = true, no_initial_focus = true, [\"hyprbars:no_bar\"] = true, tag = \"-omarchy-titlebar\" })",
     );
     // Active and inactive desktop opacity must not wash Olu out. The override
     // keeps each Olu window at 100% while it is not fading. set_prop cannot
@@ -335,8 +335,11 @@ pub fn install_rules() {
     let _ = eval(
         "olu_talk_opacity = hl.window_rule({ name = \"olu-talk-opaque\", match = { title = \"^Olu$\" }, opacity = \"1.0 override 1.0 override\" })",
     );
+    // A pin shows the window on every workspace. An earlier rule pinned Omi,
+    // and Hyprland keeps that rule until it is turned off by name.
+    let _ = eval("hl.window_rule({ name = \"olu-omi\", enabled = false })");
     let _ = eval(
-        "hl.window_rule({ name = \"olu-omi\", match = { title = \"^olu-omi$\" }, float = true, border_size = 0, rounding = 0, no_focus = true, no_initial_focus = true, [\"hyprbars:no_bar\"] = true, tag = \"-omarchy-titlebar\" })",
+        "hl.window_rule({ name = \"olu-omi\", match = { title = \"^olu-omi$\" }, float = true, pin = false, border_size = 0, rounding = 0, no_focus = true, no_initial_focus = true, [\"hyprbars:no_bar\"] = true, tag = \"-omarchy-titlebar\" })",
     );
     let _ = eval(
         "olu_omi_opacity = hl.window_rule({ name = \"olu-omi-opaque\", match = { title = \"^olu-omi$\" }, opacity = \"1.0 override 1.0 override\" })",
@@ -386,7 +389,8 @@ pub fn settle_last_workspace() {
         }
         let address = client["address"].as_str().unwrap_or("");
         let workspace = client["workspace"]["id"].as_i64().unwrap_or(0);
-        if workspace != last {
+        let pinned = client["pinned"].as_bool() == Some(true);
+        if workspace != last || pinned {
             keep_on_last_workspace(address, title);
         }
     }
@@ -409,12 +413,20 @@ pub fn keep_on_last_workspace(address: &str, title: &str) {
     if workspace <= 0 || address.is_empty() {
         return;
     }
-    let _ = with_window(
-        address,
-        &format!(
+    // The talk desktop stays fullscreen. Only Omi and the asset windows float,
+    // and a pinned window is drawn on every workspace.
+    let stay = if title == "Olu" {
+        format!(
             "hl.dispatch(hl.dsp.window.move({{ workspace = \"{workspace}\", follow = false, window = w }}));"
-        ),
-    );
+        )
+    } else {
+        format!(
+            "hl.dispatch(hl.dsp.window.float({{ action = \"enable\", window = w }})); \
+             hl.dispatch(hl.dsp.window.pin({{ action = \"disable\", window = w }})); \
+             hl.dispatch(hl.dsp.window.move({{ workspace = \"{workspace}\", follow = false, window = w }}));"
+        )
+    };
+    let _ = with_window(address, &stay);
     raise_omi();
 }
 
@@ -449,8 +461,9 @@ pub fn dress(address: &str) -> Result<()> {
     with_window(
         address,
         &format!(
-            "hl.dispatch(hl.dsp.window.move({{ workspace = \"{workspace}\", follow = false, window = w }})); \
-             hl.dispatch(hl.dsp.window.float({{ action = \"enable\", window = w }})); \
+            "hl.dispatch(hl.dsp.window.float({{ action = \"enable\", window = w }})); \
+             hl.dispatch(hl.dsp.window.pin({{ action = \"disable\", window = w }})); \
+             hl.dispatch(hl.dsp.window.move({{ workspace = \"{workspace}\", follow = false, window = w }})); \
              hl.dispatch(hl.dsp.window.tag({{ tag = \"-omarchy-titlebar\", window = w }})); \
              hl.dispatch(hl.dsp.window.tag({{ tag = \"-omarchy-titlebar*\", window = w }})); \
              hl.dispatch(hl.dsp.window.set_prop({{ window = w, prop = \"decorate\", value = \"0\" }})); \
@@ -538,8 +551,7 @@ pub fn fade_address(address: &str, out: bool) {
 }
 
 pub fn on_window_open() {
-    // A newly opened asset can cover Omi until the pin rule holds it.
-    // Raise Omi once for that open, not on a timer.
+    // A newly opened asset can cover Omi. Raise Omi once for that open, not on a timer.
     raise_omi();
 }
 
@@ -559,7 +571,7 @@ pub fn keep_olu_focused() {
 
 pub fn raise_omi() {
     let _ = eval(
-        "local omi = hl.get_window(\"title:olu-omi\"); if omi then hl.dispatch(hl.dsp.window.alter_zorder({ mode = \"top\", window = omi })) end",
+        "local omi = hl.get_window(\"title:olu-omi\"); if omi then hl.dispatch(hl.dsp.window.pin({ action = \"disable\", window = omi })); hl.dispatch(hl.dsp.window.alter_zorder({ mode = \"top\", window = omi })) end",
     );
 }
 
