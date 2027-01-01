@@ -1041,6 +1041,7 @@ fn handle_http(
     let mut buf = [0u8; 8192];
     let Ok(n) = stream.read(&mut buf) else { return };
     let req = String::from_utf8_lossy(&buf[..n]);
+    let mut reply_seq = None;
     let (status, body) = if req.starts_with("GET /state") {
         if let Some(seen) = query_u64(&req, "after") {
             if seen == watch::state_seq() {
@@ -1055,6 +1056,7 @@ fn handle_http(
         view["speakers_ready"] = serde_json::json!(
             paths::runtime_dir().join("speakers-ready").exists()
         );
+        reply_seq = Some(watch::state_seq());
         (
             "200 OK",
             serde_json::to_string(&view).unwrap_or_else(|_| "{}".into()),
@@ -1066,6 +1068,7 @@ fn handle_http(
             }
         }
         let (live, level) = crate::mic::read_meter().unwrap_or((false, 0.0));
+        reply_seq = Some(watch::mic_seq());
         (
             "200 OK",
             format!(
@@ -1086,6 +1089,7 @@ fn handle_http(
         let spec = std::fs::read_to_string(path).unwrap_or_else(|_| "{}".into());
         let mut body = serde_json::from_str::<serde_json::Value>(&spec).unwrap_or_else(|_| serde_json::json!({}));
         body["seq"] = serde_json::json!(watch::asset_seq());
+        reply_seq = Some(watch::asset_seq());
         (
             "200 OK",
             serde_json::to_string(&body).unwrap_or_else(|_| "{}".into()),
@@ -1100,6 +1104,7 @@ fn handle_http(
             .unwrap_or_else(|_| "{}".into());
         let mut body = serde_json::from_str::<serde_json::Value>(&place).unwrap_or_else(|_| serde_json::json!({}));
         body["seq"] = serde_json::json!(watch::omi_seq());
+        reply_seq = Some(watch::omi_seq());
         (
             "200 OK",
             serde_json::to_string(&body).unwrap_or_else(|_| "{}".into()),
@@ -1155,8 +1160,11 @@ fn handle_http(
     } else {
         ("404 Not Found", "no".into())
     };
+    let seq_header = reply_seq
+        .map(|seq| format!("X-Olu-Seq: {seq}\r\n"))
+        .unwrap_or_default();
     let response = format!(
-        "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n{seq_header}Connection: close\r\n\r\n{body}",
         body.len()
     );
     let _ = stream.write_all(response.as_bytes());

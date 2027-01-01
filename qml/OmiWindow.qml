@@ -132,6 +132,11 @@ Window {
             try {
                 root.applyPlace(JSON.parse(xhr.responseText))
             } catch (err) {
+                // A bad place must not be asked for again until the place changes.
+                const header = xhr.getResponseHeader("X-Olu-Seq")
+                if (header === null || header === "")
+                    return
+                root.placeSeq = Number(header)
             }
             root.readPlace()
         }
