@@ -69,6 +69,10 @@ pub fn wait_state(seen: u64) -> u64 {
     STATE.wait_after(seen, Duration::from_secs(25))
 }
 
+pub fn wait_state_for(seen: u64, timeout: Duration) -> u64 {
+    STATE.wait_after(seen, timeout)
+}
+
 pub fn bump_asset() {
     ASSET.bump();
 }

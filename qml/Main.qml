@@ -81,6 +81,19 @@ Window {
     readonly property int shadowPadRight: 68
     readonly property int shadowPadBottom: 60
 
+    function omiWidth() { return root.articleMode ? 108 : 300 }
+    function omiHeight() { return root.articleMode ? 108 : 300 }
+    function omiX() {
+        if (root.articleMode)
+            return 42
+        return (root.width - omiWidth()) / 2 + (root.lineText ? -220 : 0)
+    }
+    function omiY() {
+        if (root.articleMode)
+            return root.height - omiHeight() - 42
+        return (root.height - omiHeight()) / 2
+    }
+
     function fitPiece(px, py, pw, ph) {
         const left = Math.round(root.width * root.playLeft);
         const right = Math.round(root.width * root.playRight) - root.shadowPadRight;
@@ -91,10 +104,10 @@ Window {
         let x = Math.max(left, Math.min(Math.round(px), right - w));
         let y = Math.max(top, Math.min(Math.round(py), bottom - h));
         if (root.articleMode) {
-            const ol = omi.x - root.oluGap;
-            const ot = omi.y - root.oluGap - root.shadowPadBottom;
-            const oright = omi.x + omi.width + root.oluGap;
-            const overlap = x < oright && x + w + root.shadowPadRight > ol && y + h + root.shadowPadBottom > ot && y < omi.y + omi.height + root.oluGap;
+            const ol = omiX() - root.oluGap;
+            const ot = omiY() - root.oluGap - root.shadowPadBottom;
+            const oright = omiX() + omiWidth() + root.oluGap;
+            const overlap = x < oright && x + w + root.shadowPadRight > ol && y + h + root.shadowPadBottom > ot && y < omiY() + omiHeight() + root.oluGap;
             if (overlap && y < ot && ot - y >= 24)
                 h = Math.max(1, Math.min(h, ot - y));
             if (x < oright && x + w + root.shadowPadRight > ol && y + h + root.shadowPadBottom > ot) {
@@ -133,8 +146,8 @@ Window {
         const top = 26;
         const right = root.width - edge - root.shadowPadRight;
         const screenBottom = root.height - edge - root.shadowPadBottom;
-        const oluRight = omi.x + omi.width + root.oluGap;
-        const oluTop = omi.y - root.oluGap;
+        const oluRight = omiX() + omiWidth() + root.oluGap;
+        const oluTop = omiY() - root.oluGap;
         const above = {
             x: edge,
             y: top,
@@ -244,7 +257,7 @@ Window {
             root.talkMode = root.state.mode || "listening";
             // The kit has no speaking face. Speech uses the calm idle face so
             // thinking eyes dropping is the visible start of the reply.
-            omi.mode = root.talkMode === "speaking" ? "idle" : root.talkMode;
+            // The visible face is the Omi window. The talk canvas only posts the place.
             root.bouncing = root.state.bouncing === true;
             if (!root.micFromFile) {
                 root.micLive = root.state.mic_live === true;
@@ -255,8 +268,8 @@ Window {
                 root.stateSeq = root.state.seq;
             if (root.state.last_slot)
                 root.lastSlot = root.state.last_slot;
+            root.pushOmiPlace();
             if (root.state.reaction) {
-                omi.react(root.state.reaction);
                 root.omiReaction = root.state.reaction;
                 root.omiReactionSeq += 1;
             }
@@ -335,11 +348,11 @@ Window {
         const xhr = new XMLHttpRequest()
         xhr.open("POST", root.endpoint + "/omi-place")
         xhr.send(JSON.stringify({
-            x: Math.round(omi.x),
-            y: Math.round(omi.y),
-            w: Math.round(omi.width),
-            h: Math.round(omi.height),
-            mode: omi.mode,
+            x: Math.round(root.omiX()),
+            y: Math.round(root.omiY()),
+            w: Math.round(root.omiWidth()),
+            h: Math.round(root.omiHeight()),
+            mode: root.talkMode === "speaking" ? "idle" : root.talkMode,
             color: String(root.accentColor),
             visible: !root.assetFullscreen,
             reaction: root.omiReaction,
@@ -351,37 +364,13 @@ Window {
     }
 
     onArticleModeChanged: root.pushOmiPlace()
-    Connections {
-        target: omi
-        function onXChanged() { if (!root.bouncing) root.pushOmiPlace() }
-        function onYChanged() { if (!root.bouncing) root.pushOmiPlace() }
-        function onWidthChanged() { root.pushOmiPlace() }
-        function onHeightChanged() { root.pushOmiPlace() }
-        function onModeChanged() { root.pushOmiPlace() }
-    }
+    onTalkModeChanged: root.pushOmiPlace()
+    onWidthChanged: root.pushOmiPlace()
+    onHeightChanged: root.pushOmiPlace()
+    onBouncingChanged: root.pushOmiPlace()
     onOmiReactionSeqChanged: root.pushOmiPlace()
     onAccentColorChanged: root.pushOmiPlace()
     onVideoFullscreenChanged: root.pushOmiPlace()
-
-    Omi {
-        id: omi
-        // The visible Omi is its own window, kept above the floating assets.
-        opacity: 0
-        visible: false
-        width: root.articleMode ? 108 : 300
-        height: root.articleMode ? 108 : 300
-        x: root.bouncing ? bounce.x : (root.articleMode ? 42 : (root.width - width) / 2 + (root.lineText ? -220 : 0))
-        y: root.bouncing ? bounce.y : (root.articleMode ? root.height - height - 42 : (root.height - height) / 2)
-        Behavior on width { NumberAnimation { duration: 220; easing.type: Easing.OutCubic } }
-        Behavior on height { NumberAnimation { duration: 220; easing.type: Easing.OutCubic } }
-        Behavior on x { NumberAnimation { duration: 220; easing.type: Easing.OutCubic } }
-        Behavior on y { NumberAnimation { duration: 220; easing.type: Easing.OutCubic } }
-        color: root.accentColor
-        mode: root.talkMode === "speaking" ? "idle" : root.talkMode
-        Behavior on anchors.horizontalCenterOffset {
-            NumberAnimation { duration: 180; easing.type: Easing.OutCubic }
-        }
-    }
 
     property string shownLine: ""
 
@@ -390,6 +379,7 @@ Window {
     function beginLineFade() {
         // Stay fully visible. When the next line arrives, the old line fades out
         // while the new line fades in.
+        root.pushOmiPlace();
         if (root.lineText === root.shownLine && !fadeOut.running && !fadeIn.running)
             return;
         if ((fadeOut.running || fadeIn.running) && root.pendingLine === root.lineText)
@@ -446,7 +436,7 @@ Window {
         id: leavingText
         visible: root.leavingLine.length > 0 || opacity > 0
         opacity: 0
-        x: (root.state.place_width || 0) > 0 ? Math.round((root.state.place_x || 0) * root.width) : omi.x + omi.width + 28
+        x: (root.state.place_width || 0) > 0 ? Math.round((root.state.place_x || 0) * root.width) : root.omiX() + root.omiWidth() + 28
         y: (root.state.place_width || 0) > 0 ? Math.round((root.state.place_y || 0) * root.height) : (root.height - height) / 2
         width: (root.state.place_width || 0) > 0 ? Math.round(root.state.place_width * root.width) : Math.min(420, root.width * 0.36)
         wrapMode: Text.WordWrap
@@ -460,7 +450,7 @@ Window {
         id: replyText
         visible: root.shownLine.length > 0 || opacity > 0
         opacity: 0
-        x: (root.state.place_width || 0) > 0 ? Math.round((root.state.place_x || 0) * root.width) : omi.x + omi.width + 28
+        x: (root.state.place_width || 0) > 0 ? Math.round((root.state.place_x || 0) * root.width) : root.omiX() + root.omiWidth() + 28
         y: (root.state.place_width || 0) > 0 ? Math.round((root.state.place_y || 0) * root.height) : (root.height - height) / 2
         width: (root.state.place_width || 0) > 0 ? Math.round(root.state.place_width * root.width) : Math.min(420, root.width * 0.36)
         wrapMode: Text.WordWrap
@@ -471,254 +461,6 @@ Window {
     }
 
     // Video plays in its own mpv window. The talk window does not copy frames.
-
-    Repeater {
-        model: root.articles
-        delegate: Item {
-            id: articleItem
-            required property int index
-            required property var modelData
-            readonly property bool hasImage: !!(modelData.image)
-            readonly property bool imageRight: modelData.image_side === "right"
-            readonly property int imageWidth: Math.round(Math.min(Math.round((modelData.width || 0.42) * root.width) * 0.58, root.width * 0.42))
-            readonly property int imageHeight: Math.round(articleItem.imageWidth * 0.68)
-            readonly property int imageGap: Math.round(root.width * 0.012)
-            readonly property real contentHeight: Math.max(hasImage ? imageHeight : 0, lineColumn.implicitHeight)
-            readonly property var fitted: root.assetFullscreen && index === 0
-                ? { x: 0, y: 0, w: root.width, h: root.height }
-                : root.fitPiece(
-                    (modelData.x || 0) * root.width,
-                    (modelData.y || 0) * root.height,
-                    (modelData.width || 0.30) * root.width,
-                    contentHeight
-                )
-            width: fitted.w
-            height: root.assetFullscreen && index === 0 ? fitted.h : Math.min(contentHeight, fitted.h)
-            x: fitted.x
-            y: fitted.y
-            visible: false
-            clip: false
-            opacity: 0
-            Behavior on opacity { NumberAnimation { duration: 450; easing.type: Easing.Linear } }
-
-            FontMetrics {
-                id: articleMetrics
-                font.family: root.systemFont
-                font.pixelSize: Math.max(22, Math.round(root.height / 20))
-            }
-
-            Image {
-                id: articleImage
-                visible: articleItem.hasImage
-                opacity: 0
-                width: articleItem.imageWidth
-                height: articleItem.imageHeight
-                anchors.left: articleItem.imageRight ? undefined : parent.left
-                anchors.right: articleItem.imageRight ? parent.right : undefined
-                anchors.top: parent.top
-                fillMode: Image.PreserveAspectFit
-                smooth: true
-                mipmap: true
-                asynchronous: false
-                source: articleItem.hasImage ? ("file://" + articleItem.modelData.image) : ""
-            }
-
-            LiftShadow {
-                visible: articleItem.hasImage
-                liftSource: articleImage
-            }
-
-            Column {
-                id: lineColumn
-                width: parent.width
-                spacing: 2
-                Repeater {
-                    model: articleItem.wrappedLines(articleItem.modelData.text || "")
-                    Text {
-                        required property var modelData
-                        width: lineColumn.width
-                        leftPadding: modelData.beside && !articleItem.imageRight ? (articleItem.imageWidth + articleItem.imageGap) : 0
-                        rightPadding: modelData.beside && articleItem.imageRight ? (articleItem.imageWidth + articleItem.imageGap) : 0
-                        wrapMode: Text.NoWrap
-                        color: root.foregroundColor
-                        font.family: root.systemFont
-                        font.pixelSize: Math.max(22, Math.round(root.height / 20))
-                        text: modelData.text
-                    }
-                }
-            }
-
-            function wrappedLines(text) {
-                const words = String(text).split(/\s+/).filter(Boolean);
-                const lines = [];
-                let line = "";
-                let y = 0;
-                const lineHeight = articleMetrics.height + 2;
-                const narrow = articleItem.width - articleItem.imageWidth - articleItem.imageGap;
-                function limit() {
-                    return articleItem.hasImage && y < articleItem.imageHeight ? narrow : articleItem.width;
-                }
-                for (let i = 0; i < words.length; i++) {
-                    const trial = line ? (line + " " + words[i]) : words[i];
-                    if (line && articleMetrics.advanceWidth(trial) > limit()) {
-                        lines.push({ text: line, beside: articleItem.hasImage && y < articleItem.imageHeight });
-                        y += lineHeight;
-                        line = words[i];
-                    } else {
-                        line = trial;
-                    }
-                }
-                if (line)
-                    lines.push({ text: line, beside: articleItem.hasImage && y < articleItem.imageHeight });
-                return lines;
-            }
-        }
-    }
-
-    Repeater {
-        model: root.scene
-        delegate: Item {
-            required property var modelData
-            readonly property bool front: (modelData.z || 0) >= 2 || root.scene.length === 1
-            readonly property var fitted: root.assetFullscreen && front
-                ? { x: 0, y: 0, w: root.width, h: root.height }
-                : root.fitPiece(
-                    (modelData.x || 0) * root.width,
-                    (modelData.y || 0) * root.height,
-                    (modelData.width || (modelData.image ? 0.74 : 0.16)) * root.width,
-                    (modelData.height || (modelData.image ? 0.56 : 0.10)) * root.height
-                )
-            x: fitted.x
-            y: fitted.y
-            width: fitted.w
-            height: fitted.h
-            readonly property bool media: root.pieceIsMedia(modelData)
-            clip: !media
-            z: root.assetFullscreen && front ? 20 : (modelData.z || 0)
-            visible: false
-            opacity: 0
-
-            readonly property bool hasShape: !!(modelData.shape)
-            readonly property bool lineShape: modelData.shape === "line"
-            Text {
-                visible: !!(modelData.text) && !hasShape && !(modelData.image)
-                anchors.fill: parent
-                wrapMode: Text.WordWrap
-                color: root.foregroundColor
-                font.family: root.systemFont
-                font.pixelSize: Math.max(20, Math.min(Math.round(parent.height * 0.48), Math.round(root.height / 14)))
-                text: modelData.text || ""
-            }
-            Image {
-                id: sceneImage
-                visible: !!(modelData.image)
-                opacity: 0
-                anchors.fill: parent
-                fillMode: root.assetFullscreen ? Image.PreserveAspectCrop : Image.PreserveAspectFit
-                smooth: true
-                mipmap: true
-                source: modelData.image ? ("file://" + modelData.image) : ""
-            }
-            LiftShadow {
-                visible: media && !!(modelData.image)
-                liftSource: sceneImage
-            }
-            Canvas {
-                id: mark
-                anchors.fill: parent
-                visible: hasShape && !lineShape
-                opacity: media && !(modelData.image) ? 0 : 1
-                onPaint: {
-                    const ctx = getContext("2d");
-                    ctx.reset();
-                    ctx.clearRect(0, 0, width, height);
-                    ctx.fillStyle = root.accentColor;
-                    ctx.strokeStyle = root.accentColor;
-                    ctx.lineWidth = Math.max(2, Math.round(root.height / 360));
-                    const shape = modelData.shape;
-                    if (shape === "circle" || shape === "sun" || shape === "moon") {
-                        const r = Math.min(width, height) * 0.32;
-                        const cx = width / 2;
-                        const cy = height / 2;
-                        ctx.beginPath();
-                        ctx.arc(cx, cy, r, 0, Math.PI * 2);
-                        ctx.fill();
-                        if (shape === "sun") {
-                            for (let i = 0; i < 8; i++) {
-                                const a = i * Math.PI / 4;
-                                ctx.beginPath();
-                                ctx.moveTo(cx + Math.cos(a) * r * 1.25, cy + Math.sin(a) * r * 1.25);
-                                ctx.lineTo(cx + Math.cos(a) * r * 1.7, cy + Math.sin(a) * r * 1.7);
-                                ctx.stroke();
-                            }
-                        }
-                        if (shape === "moon") {
-                            ctx.globalCompositeOperation = "destination-out";
-                            ctx.beginPath();
-                            ctx.arc(cx + r * 0.45, cy - r * 0.1, r * 0.82, 0, Math.PI * 2);
-                            ctx.fill();
-                            ctx.globalCompositeOperation = "source-over";
-                        }
-                    } else if (shape === "cloud") {
-                        const s = Math.min(width, height);
-                        const left = (width - s) / 2;
-                        const top = (height - s) / 2;
-                        ctx.lineWidth = Math.max(3, Math.round(s / 28));
-                        ctx.beginPath();
-                        ctx.moveTo(left + s * 0.22, top + s * 0.68);
-                        ctx.bezierCurveTo(left + s * 0.02, top + s * 0.68, left + s * 0.04, top + s * 0.40, left + s * 0.26, top + s * 0.40);
-                        ctx.bezierCurveTo(left + s * 0.30, top + s * 0.18, left + s * 0.58, top + s * 0.16, left + s * 0.64, top + s * 0.38);
-                        ctx.bezierCurveTo(left + s * 0.86, top + s * 0.34, left + s * 0.96, top + s * 0.56, left + s * 0.78, top + s * 0.68);
-                        ctx.closePath();
-                        ctx.fill();
-                        ctx.stroke();
-                    } else if (shape === "drop") {
-                        const s = Math.min(width, height);
-                        const cx = width / 2;
-                        const top = (height - s) / 2;
-                        ctx.lineWidth = Math.max(3, Math.round(s / 28));
-                        ctx.beginPath();
-                        ctx.moveTo(cx, top + s * 0.08);
-                        ctx.bezierCurveTo(cx + s * 0.08, top + s * 0.28, cx + s * 0.34, top + s * 0.46, cx + s * 0.34, top + s * 0.66);
-                        ctx.bezierCurveTo(cx + s * 0.34, top + s * 0.88, cx - s * 0.34, top + s * 0.88, cx - s * 0.34, top + s * 0.66);
-                        ctx.bezierCurveTo(cx - s * 0.34, top + s * 0.46, cx - s * 0.08, top + s * 0.28, cx, top + s * 0.08);
-                        ctx.closePath();
-                        ctx.fill();
-                        ctx.stroke();
-                        ctx.beginPath();
-                        ctx.strokeStyle = root.color;
-                        ctx.lineWidth = Math.max(2, Math.round(s / 36));
-                        ctx.arc(cx - s * 0.08, top + s * 0.62, s * 0.10, Math.PI * 0.9, Math.PI * 1.6);
-                        ctx.stroke();
-                    } else {
-                        ctx.strokeRect(2, 2, width - 4, height - 4);
-                    }
-                }
-                Component.onCompleted: requestPaint()
-            }
-            LiftShadow {
-                visible: media && hasShape && !lineShape && !(modelData.image)
-                liftSource: mark
-            }
-            Rectangle {
-                visible: lineShape
-                anchors.verticalCenter: parent.verticalCenter
-                width: parent.width
-                height: 2
-                color: root.accentColor
-            }
-            transform: Translate {
-                id: drift
-                x: 0
-            }
-            SequentialAnimation {
-                running: modelData.motion === "drift"
-                loops: Animation.Infinite
-                NumberAnimation { target: drift; property: "x"; from: 0; to: 18; duration: 1600; easing.type: Easing.InOutQuad }
-                NumberAnimation { target: drift; property: "x"; from: 18; to: 0; duration: 1600; easing.type: Easing.InOutQuad }
-            }
-        }
-    }
 
     // Copy of the top-left desktop switch icons. The real bar stays behind fullscreen.
     Row {
@@ -840,26 +582,6 @@ Window {
             color: root.foregroundColor
             anchors.centerIn: parent
             rotation: -45
-        }
-    }
-
-    QtObject {
-        id: bounce
-        property real x: 40
-        property real y: 40
-        property real dx: 3
-        property real dy: 2
-    }
-
-    Timer {
-        interval: 16
-        running: root.bouncing
-        repeat: true
-        onTriggered: {
-            bounce.x += bounce.dx;
-            bounce.y += bounce.dy;
-            if (bounce.x < 0 || bounce.x + omi.width > root.width) bounce.dx *= -1;
-            if (bounce.y < 0 || bounce.y + omi.height > root.height) bounce.dy *= -1;
         }
     }
 

@@ -106,6 +106,13 @@ fn read_events(stream: UnixStream) {
                 .cloned()
                 .filter(|title| !title.is_empty())
                 .unwrap_or_else(|| window.title.clone());
+            if crate::paths::runtime_dir().join("quit").exists()
+                && (title == "Olu" || window.title == "Olu")
+            {
+                let _ = Command::new("hyprctl")
+                    .args(["dispatch", "hl.dsp.window.close({ window = \"title:Olu\" })"])
+                    .status();
+            }
             if !title.is_empty() {
                 guard.by_address.insert(window.address.clone(), title.clone());
                 guard.by_title.insert(
@@ -144,12 +151,16 @@ fn read_events(stream: UnixStream) {
             crate::float::on_window_open();
             if let Some(address) = event_address(&line) {
                 let title = title_for(&address);
-                if crate::workspace::is_olu_title(&title) {
+                if crate::workspace::is_olu_title(&title) || olu_child_window(&address) {
+                    let title = if title.is_empty() { "olu-asset".into() } else { title };
                     crate::float::keep_on_last_workspace(&address, &title);
                 }
             }
         }
-        if line.starts_with("createworkspacev2>>") || line.starts_with("destroyworkspacev2>>") {
+        if line.starts_with("createworkspacev2>>")
+            || line.starts_with("destroyworkspacev2>>")
+            || line.starts_with("workspacev2>>")
+        {
             crate::float::settle_last_workspace();
         }
         if let Some((address, workspace, title)) = parse_open_place(&line) {
@@ -177,6 +188,52 @@ fn read_events(stream: UnixStream) {
             }
         }
     }
+}
+
+fn olu_child_window(address: &str) -> bool {
+    let Ok(out) = Command::new("hyprctl").args(["clients", "-j"]).output() else {
+        return false;
+    };
+    let Ok(clients) = serde_json::from_slice::<serde_json::Value>(&out.stdout) else {
+        return false;
+    };
+    let Some(items) = clients.as_array() else {
+        return false;
+    };
+    let Some(pid) = items.iter().find_map(|client| {
+        let client_address = client["address"].as_str().unwrap_or("");
+        if normalize(client_address) == address {
+            client["pid"].as_i64()
+        } else {
+            None
+        }
+    }) else {
+        return false;
+    };
+    let desktop = std::fs::read_to_string(crate::paths::runtime_dir().join("desktop-pid")).unwrap_or_default();
+    let Ok(desktop) = desktop.trim().parse::<i64>() else {
+        return false;
+    };
+    let mut current = pid;
+    for _ in 0..6 {
+        if current == desktop {
+            return true;
+        }
+        let Ok(status) = std::fs::read_to_string(format!("/proc/{current}/status")) else {
+            return false;
+        };
+        let Some(parent) = status.lines().find_map(|line| line.strip_prefix("PPid:")) else {
+            return false;
+        };
+        let Ok(parent) = parent.trim().parse::<i64>() else {
+            return false;
+        };
+        if parent <= 1 {
+            return false;
+        }
+        current = parent;
+    }
+    false
 }
 
 fn event_address(line: &str) -> Option<String> {

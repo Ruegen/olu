@@ -148,8 +148,44 @@ impl SpeakerHold {
         spawn_silent_stream(&child)?;
         let watch_stop = stop.clone();
         let watch_child = child.clone();
+        crate::mic::start_device_watch();
+        let death_child = child.clone();
+        let death_stop = stop.clone();
+        std::thread::spawn(move || {
+            while !death_stop.load(Ordering::SeqCst) {
+                let pid = death_child
+                    .lock()
+                    .expect("speaker hold")
+                    .as_ref()
+                    .map(|proc| proc.id())
+                    .unwrap_or(0);
+                if pid == 0 {
+                    crate::mic::wait_device_change(crate::mic::device_gen());
+                    continue;
+                }
+                wait_pid_exit(pid);
+                if death_stop.load(Ordering::SeqCst) {
+                    break;
+                }
+                crate::mic::note_stop_wake();
+                let seen = crate::mic::device_gen();
+                while !death_stop.load(Ordering::SeqCst) {
+                    let now = death_child
+                        .lock()
+                        .expect("speaker hold")
+                        .as_ref()
+                        .map(|proc| proc.id())
+                        .unwrap_or(0);
+                    if now != pid {
+                        break;
+                    }
+                    crate::mic::wait_device_change(seen);
+                }
+            }
+        });
         std::thread::spawn(move || {
             while !watch_stop.load(Ordering::SeqCst) {
+                let seen = crate::mic::device_gen();
                 let dead = {
                     let mut slot = watch_child.lock().expect("speaker hold");
                     match slot.as_mut() {
@@ -159,6 +195,7 @@ impl SpeakerHold {
                 };
                 if dead && !watch_stop.load(Ordering::SeqCst) {
                     let _ = spawn_silent_stream(&watch_child);
+                    crate::mic::note_stop_wake();
                 }
                 let target = desktop_sink();
                 let state = pactl(&["list", "short", "sinks"]).unwrap_or_default();
@@ -169,7 +206,10 @@ impl SpeakerHold {
                     wake_sink(&target);
                     let _ = spawn_silent_stream(&watch_child);
                 }
-                std::thread::sleep(Duration::from_millis(400));
+                if watch_stop.load(Ordering::SeqCst) {
+                    break;
+                }
+                crate::mic::wait_device_change(seen);
             }
         });
         Ok(Self { stop, child })
@@ -177,6 +217,7 @@ impl SpeakerHold {
 
     pub fn stop(&self) {
         self.stop.store(true, Ordering::SeqCst);
+        crate::mic::note_stop_wake();
         if let Some(mut child) = self.child.lock().expect("speaker hold").take() {
             let _ = child.kill();
             let _ = child.wait();
@@ -226,6 +267,37 @@ fn spawn_silent_stream(
     }
     *slot.lock().expect("speaker hold") = Some(child);
     Ok(())
+}
+
+fn wait_pid_exit(pid: u32) {
+    let fd = unsafe { pidfd_open(pid as i32, 0) };
+    if fd < 0 {
+        return;
+    }
+    let mut poll = PollFd {
+        fd,
+        events: 1,
+        revents: 0,
+    };
+    unsafe {
+        libc_poll(&mut poll, 1, -1);
+        libc_close(fd);
+    }
+}
+
+#[repr(C)]
+struct PollFd {
+    fd: i32,
+    events: i16,
+    revents: i16,
+}
+
+unsafe extern "C" {
+    fn pidfd_open(pid: i32, flags: u32) -> i32;
+    #[link_name = "poll"]
+    fn libc_poll(fds: *mut PollFd, nfds: u64, timeout: i32) -> i32;
+    #[link_name = "close"]
+    fn libc_close(fd: i32) -> i32;
 }
 
 pub fn playback_sink() -> String {

@@ -93,7 +93,11 @@ pub fn show(source: &str, muted: bool, fullscreen: bool) -> Result<()> {
         return Err(err);
     }
     let (sx, sy, sw, sh) = crate::float::video_picture_rect(fullscreen, picture.0, picture.1);
-    crate::float::place(&address, sx, sy, sw, sh)?;
+    if let Err(err) = crate::float::place(&address, sx, sy, sw, sh) {
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err(err);
+    }
     let mut shadow = String::new();
     if !fullscreen {
         shadow = crate::float::show_shadow_plate(sx, sy, sw, sh).unwrap_or_default();
@@ -103,7 +107,11 @@ pub fn show(source: &str, muted: bool, fullscreen: bool) -> Result<()> {
     crate::float::raise_all();
     crate::float::raise(&address);
     crate::float::fade_address(&address, false);
-    wait_for_socket(&socket)?;
+    if let Err(err) = wait_for_socket(&socket) {
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err(err);
+    }
     *PLAYER.lock().expect("video window") = Some(PlayerWin {
         child,
         address: address.clone(),
@@ -149,8 +157,6 @@ pub fn stop() {
     if let Some(mut player) = guard.take() {
         crate::float::fade_address(&player.address, true);
         let _ = ipc_to(&player.socket, &["quit"]);
-        thread::sleep(Duration::from_millis(80));
-        let _ = player.child.kill();
         let _ = player.child.wait();
         let _ = std::fs::remove_file(&player.socket);
         if !player._shadow.is_empty() {
@@ -168,13 +174,30 @@ fn watch_url(source: &str) -> String {
 }
 
 fn wait_for_socket(socket: &std::path::Path) -> Result<()> {
-    for _ in 0..50 {
-        if socket.exists() {
-            return Ok(());
+    let dir = socket.parent().unwrap_or(socket);
+    let deadline = std::time::Instant::now() + Duration::from_secs(4);
+    while !socket.exists() {
+        if std::time::Instant::now() >= deadline {
+            anyhow::bail!("The video window did not open a control socket.");
         }
-        thread::sleep(Duration::from_millis(40));
+        let status = Command::new("inotifywait")
+            .args([
+                "-q",
+                "-t",
+                "4",
+                "-e",
+                "create,close_write,moved_to",
+                dir.to_str().unwrap_or(""),
+            ])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+        if status.is_err() {
+            anyhow::bail!("The video window did not open a control socket.");
+        }
     }
-    anyhow::bail!("The video window did not open a control socket.")
+    Ok(())
 }
 
 fn ipc(command: &[&str]) -> Result<()> {
@@ -237,15 +260,45 @@ fn probe_picture(source: &str) -> Option<(i32, i32)> {
 }
 
 fn picture_from_player(socket: &std::path::Path) -> Option<(i32, i32)> {
-    for _ in 0..40 {
-        let width = ipc_number(socket, "dwidth").or_else(|| ipc_number(socket, "width"));
-        let height = ipc_number(socket, "dheight").or_else(|| ipc_number(socket, "height"));
-        if let (Some(width), Some(height)) = (width, height) {
-            if width > 0 && height > 0 {
-                return Some((width, height));
+    let mut stream = UnixStream::connect(socket).ok()?;
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(4)));
+    for (id, name) in [(1, "dwidth"), (2, "dheight"), (3, "width"), (4, "height")] {
+        let body = serde_json::json!({ "command": ["observe_property", id, name] });
+        writeln!(stream, "{body}").ok()?;
+    }
+    let mut reader = BufReader::new(stream);
+    let mut width = None;
+    let mut height = None;
+    let deadline = std::time::Instant::now() + Duration::from_secs(4);
+    while std::time::Instant::now() < deadline {
+        let mut line = String::new();
+        if reader.read_line(&mut line).ok()? == 0 {
+            break;
+        }
+        let parsed: serde_json::Value = serde_json::from_str(line.trim()).unwrap_or(serde_json::Value::Null);
+        let name = parsed["name"].as_str().unwrap_or("");
+        let value = parsed.get("data").and_then(|value| {
+            value
+                .as_i64()
+                .or_else(|| value.as_f64().map(|number| number.round() as i64))
+        });
+        if matches!(name, "dwidth" | "width") {
+            if let Some(value) = value {
+                if value > 0 {
+                    width = Some(value as i32);
+                }
             }
         }
-        thread::sleep(Duration::from_millis(50));
+        if matches!(name, "dheight" | "height") {
+            if let Some(value) = value {
+                if value > 0 {
+                    height = Some(value as i32);
+                }
+            }
+        }
+        if let (Some(width), Some(height)) = (width, height) {
+            return Some((width, height));
+        }
     }
     None
 }

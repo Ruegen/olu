@@ -229,22 +229,37 @@ fn local_reply_layout(prompt: &str) -> Result<String> {
 
 /// Place the last photos with the small local model. Overlap is allowed for a photo stack.
 pub fn choose_photo_layout(photos: &[String]) -> Result<String> {
+    choose_photo_layout_retry(photos, "")
+}
+
+pub fn choose_photo_layout_retry(photos: &[String], problem: &str) -> Result<String> {
     let grid = crate::grid::tool_json();
     let mut prompt = format!(
         "Place these photos on Olu's grid. The grid is below. Do not search the repo. Reply with JSON only.\n\
          Grid:\n{grid}\n\
          Overlap is allowed. Fill the open desktop with each photo. Leave only the top marks, the Olu icon, and the drop shadow.\n\
          Each photo is its own floating Hyprland window. Place and resize with col, row, col_span, and row_span. Next brings the next photo forward.\n\
+         Each photo must span at least 8 columns or at least 5 rows, so it covers most of the desktop width or height after its shape is fitted.\n\
          Do not leave a wide empty margin around the photos. Offset the photos a little so more than one photo stays visible.\n\
          Keep every photo fully on the screen. Do not cover or clip Olu. Leave columns 0-1 and rows 6-7 empty.\n\
          JSON shape: {{\"items\":[{{\"kind\":\"image\",\"image\":\"/path.jpg\",\"col\":1,\"row\":0,\"col_span\":10,\"row_span\":6}}]}}\n\
          Photos:\n",
     );
-    for (index, photo) in photos.iter().enumerate() {
-        prompt.push_str(&format!("{index}: {photo}\n"));
+    if !problem.is_empty() {
+        prompt.push_str("The previous place was rejected: ");
+        prompt.push_str(problem);
+        prompt.push('\n');
     }
-    let reply = local_reply_layout(&prompt)?;
-    note_route("local llama3.2 photos");
+    for (index, photo) in photos.iter().enumerate() {
+        prompt.push_str(&format!(
+            "{index}: {}\n",
+            crate::session::image_facts(photo)
+        ));
+    }
+    // The small model keeps returning spans too small for the open desktop.
+    // The layout model that already places articles chooses the photo places.
+    let reply = reasoning_with_tools(&prompt)?;
+    note_route("grok photos");
     Ok(reply)
 }
 
@@ -265,19 +280,15 @@ pub fn choose_article_layout(articles: &[crate::browse::Article]) -> Result<Stri
          - Leave clear space between items. Do not overlap them.\n\
          - Do not place an item over the lower-left corner, where Omi sits small: x under 0.20 and y over 0.78.\n\
          - image_side is left or right: the corner of the text where the image sits. Text wraps beside the image and continues under it.\n\
-         - Open each image file and judge it. If an image is unworthy or too blurry, set use_image to false and still show that article as text.\n\
+         - Use the image facts in the list. If an image is missing or marked blurry, set use_image to false and still show that article as text.\n\
          - Do not leave an article out because its image is bad. Leave out the image only.\n\
          JSON shape: {\"articles\":[{\"index\":0,\"col\":0,\"row\":0,\"col_span\":6,\"row_span\":4,\"image_side\":\"left\",\"use_image\":true}]}\n\
          Articles:\n",
     );
     for (index, article) in articles.iter().enumerate() {
         prompt.push_str(&format!(
-            "{index}: image_file={} text={}\n",
-            if article.image.is_empty() {
-                "none".to_string()
-            } else {
-                article.image.clone()
-            },
+            "{index}: image={} text={}\n",
+            crate::session::image_facts(&article.image),
             article.text
         ));
     }
