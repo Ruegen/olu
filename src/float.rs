@@ -93,6 +93,7 @@ pub fn show_scene(items: &[crate::browse::SceneItem]) -> Result<()> {
             "image": item.image,
             "shape": item.shape,
             "media": item.media,
+            "motion": item.motion,
             "foreground": theme.foreground,
             "accent": theme.accent,
             "font": theme.font,
@@ -105,9 +106,17 @@ pub fn show_scene(items: &[crate::browse::SceneItem]) -> Result<()> {
         spec["height"] = json!(rect.3);
         windows.push(spawn_qml(index, spec, rect, photo)?);
     }
+    let mut order: Vec<(i32, String)> = items
+        .iter()
+        .zip(windows.iter())
+        .map(|(item, window)| (item.z, window.address.clone()))
+        .collect();
     store(windows, 0);
     raise_all();
-    raise_photo(0);
+    order.sort_by_key(|(z, _)| *z);
+    for (_, address) in order {
+        raise(&address);
+    }
     keep_olu_focus();
     Ok(())
 }

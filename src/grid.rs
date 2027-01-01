@@ -91,9 +91,13 @@ pub fn tool_json() -> String {
             "a photo or picture should fill the open play area so it can be read without squinting",
             "a photo or picture may use the full grid, as long as it stays fully visible and clear of Olu",
             "do not leave a wide empty margin around a small stack of photos or pictures",
-            "text needs at least 2 columns by 1 row",
-            "do not overlap, except photos in a stack",
-            "keep one gutter between separate items",
+            "text needs at least 2 columns by 1 row, and more rows when the words need them",
+            "space text so each line can be read: leave at least one empty cell between separate text pieces",
+            "do not overlap ordinary items",
+            "a chart or diagram may overlap other pieces, including labels and marks drawn on it",
+            "photos may overlap each other in a stack",
+            "motion may be none, drift, pulse, rise, or spin; use motion on a chart mark or diagram piece when movement helps",
+            "keep one gutter between separate items that are not a chart overlay",
             "do not use reserved_for_olu",
             "news and articles are separate pieces: give each article its own space",
             "one subject, such as weather, is one organized display: keep related facts together and aligned, do not scatter them like news articles",
@@ -148,18 +152,45 @@ pub fn check_placement(raw: &str) -> String {
         }
         let image = item["image"].as_str().unwrap_or("");
         let kind = item["kind"].as_str().unwrap_or("");
+        let shape = item["shape"].as_str().unwrap_or("");
+        let text = item["text"].as_str().unwrap_or("");
         if (!image.is_empty() || kind == "image")
             && (col_span < IMAGE_MIN_COLS || row_span < IMAGE_MIN_ROWS)
         {
             return format!("image too small at col {col} row {row}");
         }
+        let overlay = crate::browse::piece_is_chart(kind) || crate::browse::piece_is_mark(kind, shape);
+        let text_piece = crate::browse::piece_is_text(kind, text, image, shape);
+        if text_piece && (col_span < 2 || row_span < 1) {
+            return format!("text too small at col {col} row {row}");
+        }
         for y in row..row + row_span {
             for x in col..col + col_span {
                 let index = (y * COLS as i64 + x) as usize;
-                if taken[index] {
+                let reserved = x < 2 && y >= 6;
+                if reserved || (taken[index] && !overlay) {
                     return format!("overlap or reserved cell at col {x} row {y}");
                 }
                 taken[index] = true;
+            }
+        }
+        if text_piece {
+            // A neighboring text piece needs one free cell between them.
+            let left = (col - 1).max(0);
+            let top = (row - 1).max(0);
+            let right = (col + col_span).min(COLS as i64);
+            let bottom = (row + row_span).min(ROWS as i64);
+            for y in top..bottom {
+                for x in left..right {
+                    let inside = x >= col && x < col + col_span && y >= row && y < row + row_span;
+                    if inside {
+                        continue;
+                    }
+                    let index = (y * COLS as i64 + x) as usize;
+                    if taken[index] {
+                        return format!("text too close at col {col} row {row}");
+                    }
+                }
             }
         }
     }
@@ -180,7 +211,7 @@ pub fn describe() -> String {
          One cell: {cell_w} x {cell_h} logical pixels.\n\
          Column 0, row 0 is the top-left cell of the play area.\n\
          Place with col, row, col_span, and row_span. Leave a gutter inside each span.\n\
-         Keep the lower-left corner free for Olu: columns 0-1 and rows 6-7. Every piece must stay fully on the screen. Nothing may cover or clip Olu.\n\
+         Keep the lower-left corner free for Omi: columns 0-1 and rows 6-7. Every piece must stay fully on the screen. Nothing may cover or clip Omi.\n\
          Images and pictures should fill the open play area so they can be read without squinting. On this screen, a clear image is at least 8 columns by 6 rows. Prefer about 10 columns by 6 rows. Do not leave a wide empty margin around a small stack. Every photo or picture must stay fully visible and clear of Olu.\n\
          Each asset is a floating window on the talk desktop. Place it with col, row, col_span, and row_span, and resize it the same way. The window has no title bar and no border. Fade is automatic. Next carousels photos. Olu stays fully visible unless fullscreen was asked.\n",
         monitor = screen.monitor,

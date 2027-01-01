@@ -17,6 +17,7 @@ Window {
     property real fade: 0
     property string shownImage: ""
     property bool leaving: false
+    property string motion: "none"
 
     readonly property int shadowShiftX: 10
     readonly property int shadowShiftY: 6
@@ -57,6 +58,7 @@ Window {
             root.height = next.height
         if (next.title)
             root.title = next.title
+        root.motion = next.motion || "none"
         if (next.image && next.image !== previous && previous) {
             root.shownImage = next.image
             fadeOut.restart()
@@ -128,6 +130,45 @@ Window {
         id: stage
         anchors.fill: parent
         opacity: root.fade
+        transform: [
+            Translate { id: drift; x: 0; y: 0 },
+            Scale { id: pulse; origin.x: stage.width / 2; origin.y: stage.height / 2; xScale: 1; yScale: 1 },
+            Rotation { id: spin; origin.x: stage.width / 2; origin.y: stage.height / 2; angle: 0 }
+        ]
+
+        SequentialAnimation {
+            running: root.motion === "drift"
+            loops: Animation.Infinite
+            NumberAnimation { target: drift; property: "x"; from: 0; to: 18; duration: 1600; easing.type: Easing.InOutQuad }
+            NumberAnimation { target: drift; property: "x"; from: 18; to: 0; duration: 1600; easing.type: Easing.InOutQuad }
+        }
+        SequentialAnimation {
+            running: root.motion === "rise"
+            loops: Animation.Infinite
+            NumberAnimation { target: drift; property: "y"; from: 0; to: -16; duration: 1400; easing.type: Easing.InOutQuad }
+            NumberAnimation { target: drift; property: "y"; from: -16; to: 0; duration: 1400; easing.type: Easing.InOutQuad }
+        }
+        SequentialAnimation {
+            running: root.motion === "pulse"
+            loops: Animation.Infinite
+            NumberAnimation { target: pulse; property: "xScale"; from: 1; to: 1.18; duration: 700; easing.type: Easing.InOutQuad }
+            NumberAnimation { target: pulse; property: "xScale"; from: 1.18; to: 1; duration: 700; easing.type: Easing.InOutQuad }
+        }
+        SequentialAnimation {
+            running: root.motion === "pulse"
+            loops: Animation.Infinite
+            NumberAnimation { target: pulse; property: "yScale"; from: 1; to: 1.18; duration: 700; easing.type: Easing.InOutQuad }
+            NumberAnimation { target: pulse; property: "yScale"; from: 1.18; to: 1; duration: 700; easing.type: Easing.InOutQuad }
+        }
+        NumberAnimation {
+            running: root.motion === "spin"
+            loops: Animation.Infinite
+            target: spin
+            property: "angle"
+            from: 0
+            to: 360
+            duration: 4800
+        }
 
         Rectangle {
             id: plate
